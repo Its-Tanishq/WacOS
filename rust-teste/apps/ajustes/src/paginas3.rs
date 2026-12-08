@@ -759,6 +759,7 @@ pub fn fundo() -> Page {
                 text(c, &if open { tr("Mostrar Menos") } else { cf!(tr("Mostrar Todas (%d)"), items.len() as i32) }, rf(rr.right - 200.0, rr.top, rr.right, rr.top + 24.0), &c.body, c.text2);
                 let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_LEADING);
             }
+            let (_, sh) = crate::client_dip();
             let top = rr.top + HEAD;
             let per = (((rr.right - rr.left + GAP) / (TW + GAP)) as usize).max(1);
             let tw = (rr.right - rr.left - (per - 1) as f32 * GAP) / per as f32;
@@ -766,6 +767,9 @@ pub fn fundo() -> Page {
             for (i, it) in items.iter().take(count).enumerate() {
                 let x = rr.left + (i % per) as f32 * (tw + GAP);
                 let y = top + (i / per) as f32 * (th + LABEL + GAP);
+                if y + th + LABEL < -20.0 || y > sh + 20.0 {
+                    continue;
+                }
                 let t = rf(x, y, x + tw, y + th);
                 fill_rr(c, t, 6.0, if c.dark { col(1.0, 1.0, 1.0, 0.06) } else { col(0.0, 0.0, 0.0, 0.05) });
                 if it.path == "*adicionar*" {
