@@ -235,18 +235,22 @@ pub fn wifi_current() -> String {
     }
 }
 static LAST_SCAN: AtomicU32 = AtomicU32::new(0);
+static EMPTY_SCANS: AtomicU32 = AtomicU32::new(0);
+static LAST_WIFI_NETS: Mutex<Vec<WifiNet>> = Mutex::new(Vec::new());
 pub fn wifi_networks() -> Vec<WifiNet> {
     let mut r: Vec<WifiNet> = Vec::new();
     let Some(g) = wlan_if() else { return r };
     unsafe {
+        let mut list: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
+        let lrc = WlanGetAvailableNetworkList(wlan(), &g, 0, None, &mut list);
+        // dispara WlanScan DEPOIS de ler o cache atual para o driver não devolver lista vazia logo em seguida
         let now = GetTickCount();
-        if now.wrapping_sub(LAST_SCAN.load(Ordering::Relaxed)) > 8000 {
+        if now.wrapping_sub(LAST_SCAN.load(Ordering::Relaxed)) > 15000 {
             LAST_SCAN.store(now, Ordering::Relaxed);
             let _ = WlanScan(wlan(), &g, None, None, None); // o resultado chega na próxima leitura
         }
-        let mut list: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
-        if WlanGetAvailableNetworkList(wlan(), &g, 0, None, &mut list) != 0 || list.is_null() {
-            return r;
+        if lrc != 0 || list.is_null() {
+            return LAST_WIFI_NETS.lock().unwrap().clone();
         }
         let mut info = WIFI_INFO.lock().unwrap();
         let (auth, prof) = info.get_or_insert_with(|| (HashMap::new(), HashMap::new()));
@@ -276,6 +280,19 @@ pub fn wifi_networks() -> Vec<WifiNet> {
         WlanFreeMemory(list as *const c_void);
     }
     r.sort_by(|a, b| b.signal.cmp(&a.signal));
+    let mut cache = LAST_WIFI_NETS.lock().unwrap();
+    let has_other = r.iter().any(|x| !x.connected);
+    let prev_other = cache.iter().any(|x| !x.connected);
+    if !has_other && prev_other && EMPTY_SCANS.fetch_add(1, Ordering::Relaxed) < 3 {
+        let cur = wifi_current();
+        let mut kept = cache.clone();
+        for it in &mut kept {
+            it.connected = !cur.is_empty() && it.ssid == cur;
+        }
+        return kept;
+    }
+    EMPTY_SCANS.store(0, Ordering::Relaxed);
+    *cache = r.clone();
     r
 }
 pub fn wifi_connect(ssid: &str, password: &str, secure: bool) -> bool {

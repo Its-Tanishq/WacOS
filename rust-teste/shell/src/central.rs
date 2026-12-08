@@ -1294,6 +1294,12 @@ fn set_radio(k: usize, on: bool) {
         }
     });
 }
+pub(crate) fn wifi_radio_state() -> i32 {
+    snapshot().radio[0]
+}
+pub(crate) fn set_wifi_radio(on: bool) {
+    set_radio(0, on);
+}
 /// a capa do que está tocando (WIC a partir do stream do WinRT), BGRA pré-multiplicado
 pub(crate) fn decode_thumb(stream: &comum::windows::Storage::Streams::IRandomAccessStreamWithContentType) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {

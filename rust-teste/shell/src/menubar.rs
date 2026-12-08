@@ -738,6 +738,7 @@ fn ler_uso(st: &mut Status, u: &mut Uso) {
     }
 }
 static AUDIO_STALE: AtomicBool = AtomicBool::new(false);
+static WIFI_STALE: AtomicBool = AtomicBool::new(false);
 struct Leitor {
     wifi_at: u32,
     audio_at: u32,
@@ -749,7 +750,7 @@ fn ler_status(st: &mut Status, l: &mut Leitor) {
     unsafe {
         let now = GetTickCount();
         // Wi-Fi: existe placa? está conectada? (a cada 5 s)
-        if l.wifi_at == 0 || now.wrapping_sub(l.wifi_at) > 5000 {
+        if l.wifi_at == 0 || WIFI_STALE.swap(false, Ordering::Relaxed) || now.wrapping_sub(l.wifi_at) > 5000 {
             l.wifi_at = now;
             st.wlan = false;
             let (mut ver, mut h) = (0u32, HANDLE::default());
@@ -1456,7 +1457,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Clock && (notificacoes::is_open() || (liquid::on() && notificacoes::banner_visible())))
             || (k == Kind::Spot && spotlight::is_open())
             || (k == Kind::Siri && siri::aberta())
-            || (k == Kind::Clima && crate::clima_barra::is_open());
+            || (k == Kind::Clima && crate::clima_barra::is_open())
+            || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
             highlight(r);
         }
@@ -2275,6 +2277,9 @@ fn click(p: Ponto, right: bool) {
     if tipo != Some(Kind::Clima) && crate::clima_barra::is_open() {
         crate::clima_barra::toggle(RECT::default());
     }
+    if tipo != Some(Kind::Net) && crate::wifi_barra::is_open() {
+        crate::wifi_barra::toggle(RECT::default());
+    }
     let Some(hit) = achado else { return };
     let hit = hit as i32;
     if !right && hit == s().closed_hit && unsafe { GetTickCount() }.wrapping_sub(s().closed_hit_at) < 400 {
@@ -2441,12 +2446,11 @@ fn click(p: Ponto, right: bool) {
             }
         }
         Kind::Net => {
-            let st = s().st.clone();
-            let ssid = if st.ssid.is_empty() { tr("Conectado") } else { st.ssid };
-            // o ícone aparece também sem conexão nenhuma: aí o menu diz que o Wi-Fi não está conectado (PR #458)
-            let t = if st.wifi_on { format!("Wi-Fi: {ssid}") } else if st.wired { "Ethernet".into() } else { tr("Wi-Fi: Não conectado") };
-            if show_at(hit, &[it(&t, 0).disabled(true), sep(), it(&tr("Ajustes de Rede…"), 1)]) != 0 {
+            if right {
                 open("ms-settings:network", "");
+            } else {
+                let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
+                crate::wifi_barra::toggle(ir);
             }
         }
         Kind::Sound => {
@@ -2922,6 +2926,16 @@ pub fn sound_changed(device: bool) {
     if device {
         AUDIO_STALE.store(true, Ordering::Relaxed);
     }
+    refresh_status();
+    if s().open < 0 {
+        render_all();
+    }
+}
+pub fn wifi_changed() {
+    if s().bar.0.is_null() {
+        return;
+    }
+    WIFI_STALE.store(true, Ordering::Relaxed);
     refresh_status();
     if s().open < 0 {
         render_all();
