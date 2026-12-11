@@ -51,7 +51,6 @@ use crate::ilha;
 use crate::spotlight;
 use crate::central;
 use crate::notificacoes;
-use comum::windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use crate::tray::{self, TrayIcon};
 use crate::{backdrop, liquid, log, shell, ui};
 
@@ -673,7 +672,9 @@ struct Uso {
     total0: u64,
     pdh: Option<(isize, isize)>,
     pdh_tentou: bool,
-    disco_at: u32,
+    /// disco: (consulta, contador) do tempo ocupado do disco (-1 = não lido)
+    disco: Option<(isize, isize)>,
+    disco_tentou: bool,
     /// rede: contadores da última leitura e a hora (ms) dela
     rede_last: Option<(u64, u64, u32)>,
 }
@@ -740,21 +741,26 @@ fn ler_uso(st: &mut Status, u: &mut Uso) {
         } else {
             -1
         };
-        // disco: quanto do disco do Windows está ocupado (a cada 30 s)
+        // disco: tempo ocupado do disco, como o Gerenciador de Tarefas (contador PhysicalDisk, a cada leitura)
         if q & 8 != 0 {
-            if u.disco_at == 0 || st.disk < 0 || GetTickCount().wrapping_sub(u.disco_at) > 30000 {
-                u.disco_at = GetTickCount();
-                let mut win = [0u16; 260];
-                let n = GetWindowsDirectoryW(Some(&mut win));
-                if n >= 3 {
-                    win[3] = 0;
+            if !u.disco_tentou {
+                u.disco_tentou = true;
+                let mut pq = 0isize;
+                let mut pc = 0isize;
+                if PdhOpenQueryW(PCWSTR::null(), 0, &mut pq) == 0 && PdhAddEnglishCounterW(pq, w!("\\PhysicalDisk(_Total)\\% Disk Time"), 0, &mut pc) == 0 {
+                    PdhCollectQueryData(pq);
+                    u.disco = Some((pq, pc));
                 }
-                let (mut livre, mut total) = (0u64, 0u64);
-                st.disk = if GetDiskFreeSpaceExW(PCWSTR(win.as_ptr()), None, Some(&mut total), Some(&mut livre)).is_ok() && total > 0 { (100.0 * (1.0 - livre as f64 / total as f64)).round() as i32 } else { -1 };
+            } else if let Some((pq, pc)) = u.disco {
+                if PdhCollectQueryData(pq) == 0 {
+                    let mut v: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
+                    if PdhGetFormattedCounterValue(pc, PDH_FMT_DOUBLE, None, &mut v) == 0 && (v.CStatus == PDH_CSTATUS_VALID_DATA || v.CStatus == PDH_CSTATUS_NEW_DATA) {
+                        st.disk = (v.Anonymous.doubleValue.round() as i32).clamp(0, 100);
+                    }
+                }
             }
         } else {
             st.disk = -1;
-            u.disco_at = 0;
         }
         // rede: bytes por segundo das placas físicas ligadas (como o Monitor de Atividade; barra_rede)
         if q & 16 != 0 {
