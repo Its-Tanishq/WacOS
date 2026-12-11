@@ -1860,24 +1860,29 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
     // conta (no topo, como "Iniciar sessão com sua Conta Apple")
     if a().search.is_empty() {
         let inf = sistema::about();
+        // mesma coluna dos ícones da lista (centro = ícone) e o nome começa onde começa o texto dos itens
+        let row_l = if tahoe && !golden() { 13.0 } else { 10.0 };
+        let icon_cx = row_l + 8.0 + 10.0;
+        let text_x = icon_cx + 10.0 + 8.0;
         let ar = rf(10.0, y, m.side_w - 10.0, y + ACCOUNT_H);
-        let mc = pt(30.0, y + ACCOUNT_H / 2.0);
+        let mc = pt(icon_cx, y + ACCOUNT_H / 2.0);
+        let ra = 11.0;
         unsafe {
             match account_picture() {
-                Some(pic) if push_ellipse(c, mc, 17.0) => {
-                    c.rt.DrawBitmap(&pic, Some(&rf(mc.x - 17.0, mc.y - 17.0, mc.x + 17.0, mc.y + 17.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                Some(pic) if push_ellipse(c, mc, ra) => {
+                    c.rt.DrawBitmap(&pic, Some(&rf(mc.x - ra, mc.y - ra, mc.x + ra, mc.y + ra)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
                     c.rt.PopLayer();
                 }
-                _ if modo_foto() => paginas::avatar_exemplo(c, mc, 17.0),
+                _ if modo_foto() => paginas::avatar_exemplo(c, mc, ra),
                 _ => {
-                    fill_ellipse(c, mc, 17.0, if dark { col(0.55, 0.55, 0.58, 1.0) } else { col(0.62, 0.62, 0.65, 1.0) });
-                    text(c, &g1(0xE77B), rf(mc.x - 17.0, mc.y - 17.0, mc.x + 17.0, mc.y + 17.0), &c.glyph, col(1.0, 1.0, 1.0, 1.0));
+                    fill_ellipse(c, mc, ra, if dark { col(0.55, 0.55, 0.58, 1.0) } else { col(0.62, 0.62, 0.65, 1.0) });
+                    text(c, &g1(0xE77B), rf(mc.x - ra, mc.y - ra, mc.x + ra, mc.y + ra), &c.glyph, col(1.0, 1.0, 1.0, 1.0));
                 }
             }
         }
-        text(c, &inf.full_name, rf(54.0, y + 8.0, m.side_w - 12.0, y + 26.0), &a().f.bold.clone(), pal.text);
+        text(c, &inf.full_name, rf(text_x, y + 8.0, m.side_w - 12.0, y + 26.0), &a().f.bold.clone(), pal.text);
         // como no Mac (pedido de 05/12/2026): "Conta Apple" embaixo do nome, sem falar em Windows
-        text(c, "Conta Apple", rf(54.0, y + 25.0, m.side_w - 12.0, y + 41.0), &a().f.body.clone(), pal.text2);
+        text(c, "Conta Apple", rf(text_x, y + 25.0, m.side_w - 12.0, y + 41.0), &a().f.body.clone(), pal.text2);
         a().hits.push(hit(H::Account, ar, -1, -1));
         y += ACCOUNT_H + 10.0;
     } else {

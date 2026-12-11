@@ -7,7 +7,7 @@ $user = "$env:USERDOMAIN\$env:USERNAME"
 $action = New-ScheduledTaskAction -Execute $exe -WorkingDirectory (Split-Path -Parent $exe)
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -MultipleInstances IgnoreNew
-$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 Register-ScheduledTask -TaskName 'SequoiaShell' -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
     -Description 'Inicia o SequoiaShell (estilo macOS) ao entrar no Windows. Para remover: Unregister-ScheduledTask -TaskName SequoiaShell' -Force | Out-Null
 # a entrada antiga da fila do Explorer não é mais necessária (a tarefa cuida disso)

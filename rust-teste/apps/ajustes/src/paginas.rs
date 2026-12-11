@@ -571,9 +571,9 @@ pub fn energia() -> Page {
     ]));
     // Modo Jogo do Mac (shell\jogo.cpp): jogo na frente → o Shell desliga o que mais pesa até o jogo fechar
     let (a, b) = set_toggle("modo_jogo", "1");
-    p.groups.push(g0(vec![toggle("Modo Jogo", a, b, "Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.")]));
+    p.groups.push(g0(vec![toggle("Modo Jogo", a, b, "When a game starts up, WacOS disables the real glass, the mouse tracking effects, and Active Corners, and uses less processing power until the game closes. It also frees up WacOS video memory and pauses listening for the assistant's name. Games that are not recognized can be added to the games.txt file in the settings folder.")]));
     let (a, b) = set_toggle("aviso_modo_jogo", "1");
-    p.groups.push(g0(vec![toggle("Avisar quando o Modo Jogo ligar", a, b, "Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.")]));
+    p.groups.push(g0(vec![toggle("Notify me when Game Mode is enabled.", a, b, "It displays \"Game Mode on\" at the top of the screen for a few seconds when a game is recognized.")]));
     p.groups.extend(crate::w_energia::grupos()); // tampa, botão de ligar, hibernar e Economia de Bateria
     p.groups.push(plain(buttons(vec![("Opções de Energia…", f0(|| open_uri("ms-settings:powersleep")))])));
     p
@@ -909,8 +909,9 @@ fn set_shell_auto_start(on: bool) {
     // texto entre aspas simples do PowerShell: a aspa simples dobra (pasta de um usuário como O'Brien)
     let lit = |s: &str| format!("'{}'", s.replace('\'', "''"));
     let exe = format!("{}\\WacOSShell.exe", bin_dir());
-    // ao fazer logon, só para este usuário, sem administrador
-    let ps = format!("$u = $env:USERDOMAIN + '\\' + $env:USERNAME; Register-ScheduledTask -TaskName WacOS -Force -Action (New-ScheduledTaskAction -Execute {} -WorkingDirectory {}) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -MultipleInstances IgnoreNew) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) | Out-Null", lit(&exe), lit(&bin_dir()));
+    // ao fazer logon, só para este usuário, com privilégio de administrador (sem UAC): o Alt+Tab do WacOS precisa
+    // receber as teclas de janelas de administrador. Criar a tarefa com Highest exige o processo já elevado
+    let ps = format!("$u = $env:USERDOMAIN + '\\' + $env:USERNAME; Register-ScheduledTask -TaskName WacOS -Force -Action (New-ScheduledTaskAction -Execute {} -WorkingDirectory {}) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -MultipleInstances IgnoreNew) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) | Out-Null", lit(&exe), lit(&bin_dir()));
     // codificado (-EncodedCommand: UTF-16 em base64), sem aspas na linha de comando (PR #17)
     let bytes: Vec<u8> = ps.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
     run_hidden(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}", b64(&bytes)), 30000);
