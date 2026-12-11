@@ -884,14 +884,18 @@ fn poe_gancho() {
     }
 }
 /// a janela da frente é de um processo elevado (o gancho de um Shell sem elevação não recebe as teclas dela: UIPI)
-fn frente_elevada() -> Option<String> {
+fn frente_elevada() -> core::result::Result<Option<String>, i32> {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
         if pid == 0 {
-            return None;
+            return Ok(None);
         }
-        let ph = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        // Err: o processo da frente não abriu (o log diz o código; antes isso sumia em silêncio)
+        let ph = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) => h,
+            Err(e) => return Err(e.code().0),
+        };
         let mut nome = [0u16; 260];
         let mut n = nome.len() as u32;
         let _ = QueryFullProcessImageNameW(ph, PROCESS_NAME_WIN32, PWSTR(nome.as_mut_ptr()), &mut n);
@@ -907,7 +911,7 @@ fn frente_elevada() -> Option<String> {
             elevado = GetLastError() == ERROR_ACCESS_DENIED; // a ficha de um elevado não abre daqui
         }
         let _ = CloseHandle(ph);
-        elevado.then_some(exe)
+        Ok(elevado.then_some(exe))
     }
 }
 /// Vigia do gancho (pedido de 02/12/2026: o Alt+Tab do Windows aparecia às vezes). O Windows tira um gancho de teclado
@@ -1032,7 +1036,14 @@ unsafe fn trata_tecla_crua(vkey: u16, solta: bool, dispositivo_real: bool, t: u3
     static ULT_POS: AtomicU32 = AtomicU32::new(0);
     let alt_tab = vkey == VK_TAB.0 && GetAsyncKeyState(VK_MENU.0 as i32) < 0;
     let agora = GetTickCount();
-    if let Some(exe) = frente_elevada() {
+    let elevada = frente_elevada();
+    if let Err(codigo) = elevada {
+        if alt_tab && agora.wrapping_sub(ULT_LOG.load(Ordering::Relaxed)) > 10000 {
+            ULT_LOG.store(agora, Ordering::Relaxed);
+            log_fora(format!("teclado: não consegui abrir o processo da janela da frente (erro {codigo:#010X}); o Alt+Tab pode ser o do Windows"));
+        }
+    }
+    if let Ok(Some(exe)) = elevada {
         FALTAS.store(0, Ordering::Relaxed);
         if alt_tab && agora.wrapping_sub(ULT_LOG.load(Ordering::Relaxed)) > 10000 {
             ULT_LOG.store(agora, Ordering::Relaxed);
