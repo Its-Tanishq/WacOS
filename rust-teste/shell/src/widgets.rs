@@ -1019,18 +1019,58 @@ unsafe fn paint_weather(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
 }
 // ---------------------------------------------------------------- relógio
 /// pequeno: o mostrador; grande: o mostrador maior; médio: o mostrador à esquerda e a hora e a data à direita
+/// o relógio no jeito do Mac: mostrador índigo de cantos redondos, 12 marcas claras, ponteiros claros e grossos e o
+/// pino no centro; sem números e sem ponteiro de segundos. No vidro o mostrador fica translúcido e a tinta, branca
+unsafe fn face_mac(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, area: RectF, t: &SYSTEMTIME, cidade: &str) {
+    let (cx, cy) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+    let r = (area.right - area.left).min(area.bottom - area.top) / 2.0;
+    // vidro (Transparente/Tingido, ou Tahoe): sem fill próprio, o vidro de trás (blur + tinta) aparece como nos outros
+    // widgets; só um reflexo claro e leve por cima. Fora do vidro, o mostrador é índigo sólido
+    let vidro = s().vidro_widgets || liquid::on();
+    let (fundo, ink) = if vidro { (c(0.0, 0.0, 0.0, 0.0), WHITE) } else { (c(0.16, 0.15, 0.36, 1.0), c(0.95, 0.95, 0.97, 1.0)) };
+    let pino = c(0.16, 0.15, 0.36, 1.0);
+    if vidro {
+        if let Some(brilho) = gradient(dc, area.top, area.bottom, c(1.0, 1.0, 1.0, 0.10), c(1.0, 1.0, 1.0, 0.0)) {
+            dc.FillRoundedRectangle(&rr(area, widget_radius(), widget_radius()), &brilho);
+        }
+    } else {
+        br.SetColor(&fundo);
+        dc.FillRoundedRectangle(&rr(area, widget_radius(), widget_radius()), br);
+    }
+    br.SetColor(&ink);
+    for i in 0..12 {
+        let a = i as f32 * PI / 6.0;
+        let (dx, dy) = (a.sin(), -a.cos());
+        dc.DrawLine(pt(cx + dx * r * 0.80, cy + dy * r * 0.80), pt(cx + dx * r * 0.92, cy + dy * r * 0.92), br, (r * 0.07).max(1.5), st);
+    }
+    if !cidade.is_empty() {
+        // a cidade escolhida, embaixo do centro (os ponteiros passam por cima)
+        let (sz, mut cl) = (r * 0.135, ink);
+        cl.a *= 0.6;
+        txt(dc, br, &corta(cidade, sz, DWRITE_FONT_WEIGHT_SEMI_BOLD, r * 1.0), sz, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, rf(cx - r * 0.6, cy + r * 0.28, cx + r * 0.6, cy + r * 0.48), cl, false);
+    }
+    let sec = t.wSecond as f32 + t.wMilliseconds as f32 / 1000.0;
+    let mn = t.wMinute as f32 + sec / 60.0;
+    let hr = (t.wHour % 12) as f32 + mn / 60.0;
+    let hand = |frac: f32, len: f32, wd: f32| {
+        let a = frac * 2.0 * PI;
+        let (dx, dy) = (a.sin(), -a.cos());
+        dc.DrawLine(pt(cx, cy), pt(cx + dx * len, cy + dy * len), br, wd, st);
+    };
+    br.SetColor(&ink);
+    hand(hr / 12.0, r * 0.52, r * 0.13);
+    hand(mn / 60.0, r * 0.80, r * 0.10);
+    dc.FillEllipse(&ell(pt(cx, cy), r * 0.09, r * 0.09), br);
+    br.SetColor(&pino);
+    dc.FillEllipse(&ell(pt(cx, cy), r * 0.035, r * 0.035), br);
+}
 unsafe fn paint_clock(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, w_: f32, h: f32, dark: bool) {
     let (t, cidade) = hora_do_widget("relogio");
-    let (fc, ink) = if dark { (c(0.07, 0.07, 0.08, 0.92), WHITE) } else { (WHITE, c(0.0, 0.0, 0.0, 1.0)) };
-    if h > SMALL + 1.0 {
-        face(dc, br, st, w_ / 2.0, h / 2.0, 160.0, fc, ink, 40.0, true, &t, &cidade);
+    if h > SMALL + 1.0 || w_ < SMALL + 1.0 {
+        face_mac(dc, br, st, rf(0.0, 0.0, w_, h), &t, &cidade);
         return;
     }
-    if w_ < SMALL + 1.0 {
-        face(dc, br, st, w_ / 2.0, h / 2.0, 75.0, fc, ink, 20.0, true, &t, &cidade);
-        return;
-    }
-    face(dc, br, st, h / 2.0, h / 2.0, 75.0, fc, ink, 20.0, true, &t, &cidade);
+    face_mac(dc, br, st, rf(0.0, 0.0, h, h), &t, &cidade);
     let (tx, sub) = if dark { (WHITE, c(1.0, 1.0, 1.0, 0.6)) } else { (c(0.0, 0.0, 0.0, 0.85), c(0.0, 0.0, 0.0, 0.5)) };
     txt(dc, br, &shell::hora(&t, false, false), 44.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(h + 4.0, 42.0, w_ - 12.0, 96.0), tx, true);
     txt(dc, br, &idioma::cap(&idioma::day_name(t.wDayOfWeek as i32, 0)), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(h + 6.0, 98.0, w_ - 12.0, 116.0), sub, false);

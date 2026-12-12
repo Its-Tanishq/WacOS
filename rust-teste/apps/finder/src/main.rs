@@ -1414,6 +1414,16 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             if s().ql && inr(&quicklook::ql_panel(), p) {
                 return LRESULT(0);
             }
+            if s().rename_idx >= 0 && inr(&rename_rect(), p) {
+                // duplo clique no nome em renomeação: seleciona a palavra (não abre o item)
+                let tf = s().f.rename.clone();
+                s().rename.select_word(app2d::dw(), &tf, p);
+                invalidate();
+                return LRESULT(0);
+            }
+            if escolher::picker_name_dblclick(p) {
+                return LRESULT(0);
+            }
             if hit_tool(p) == TB_SEARCH as i32 && search_expanded() {
                 let n = s().search.string().encode_utf16().count() as i32;
                 s().search.select(0, n);
@@ -1716,10 +1726,21 @@ unsafe fn on_mouse_move(h: HWND, w: WPARAM, l: LPARAM) {
         } else {
             kill_timer(T_AUTOSCROLL);
         }
-    } else if w.0 & MK_LBUTTON.0 as usize != 0 && s().search_focus && GetCapture() == h {
-        let tf = s().f.search.clone();
-        s().search.click(app2d::dw(), &tf, p, true);
-        invalidate();
+    } else if w.0 & MK_LBUTTON.0 as usize != 0 && GetCapture() == h {
+        // arrastar para selecionar texto: busca, renomear ou nome do Salvar como
+        if s().search_focus {
+            let tf = s().f.search.clone();
+            s().search.click(app2d::dw(), &tf, p, true);
+            invalidate();
+        } else if s().rename_idx >= 0 {
+            let tf = s().f.rename.clone();
+            s().rename.click(app2d::dw(), &tf, p, true);
+            invalidate();
+        } else if s().pick_name_focus {
+            let tf = s().f.search.clone();
+            s().pick_name.click(app2d::dw(), &tf, p, true);
+            invalidate();
+        }
     }
 }
 unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
@@ -1737,6 +1758,7 @@ unsafe fn on_lbutton_down(h: HWND, w: WPARAM, l: LPARAM) {
         if inr(&rename_rect(), p) {
             let tf = s().f.rename.clone();
             s().rename.click(app2d::dw(), &tf, p, w.0 & MK_SHIFT.0 as usize != 0);
+            SetCapture(h); // arrastar para selecionar texto no nome
             invalidate();
             return;
         }
