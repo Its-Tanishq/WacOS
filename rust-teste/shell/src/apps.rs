@@ -2407,21 +2407,7 @@ pub fn activate(a: &mut App) {
         }
         let back: Vec<HWND> = windows().filter(|&h| is_hidden(h)).collect();
         if !back.is_empty() {
-            crate::jogo::minimizar_para(back[0]);
-            for h in back.iter().skip(1).rev() {
-                s().hidden.remove(&(h.0 as isize));
-                let _ = ShowWindowAsync(*h, SW_SHOWNOACTIVATE);
-            }
-            s().hidden.remove(&(back[0].0 as isize));
-            // a da frente sai do ícone do app pelo gênio, como entrou (issue #29)
-            let de = crate::dock::app_icon_target(back[0]);
-            if de.right > de.left && genio::restore(back[0], de) {
-                log!("dock: {} volta pelo gênio ({} janelas)", a.name, back.len());
-                return;
-            }
-            let _ = ShowWindowAsync(back[0], SW_SHOWNOACTIVATE);
-            force_foreground(back[0]);
-            log!("dock: {} volta ({} janelas)", a.name, back.len());
+            restore_hidden_windows(&a.name, &back);
             return;
         }
         let open_windows = || windows().filter(|&h| !IsIconic(h).as_bool());
@@ -2432,12 +2418,60 @@ pub fn activate(a: &mut App) {
             }
             force_foreground(target);
         } else if let Some(target) = windows().next() {
-            crate::jogo::minimizar_para(target);
-            if !genio::restore_auto(target) {
-                shell::restaurar(target);
-                force_foreground(target);
-            }
+            restore_minimized_or_focus(target);
         }
+    }
+}
+/// Brings a single chosen window of an app to the foreground, restoring it if hidden or minimized.
+pub fn activate_window(a: &mut App, target: HWND) {
+    unsafe {
+        if !IsWindow(target).as_bool() {
+            activate(a);
+            return;
+        }
+        cancel_launch_focus();
+        if let Some(game) = crate::jogo::fullscreen_window_to_activate([target]) {
+            s().hidden.remove(&(game.0 as isize));
+            if IsIconic(game).as_bool() {
+                shell::restaurar(game);
+            }
+            force_foreground(game);
+            return;
+        }
+        if is_hidden(target) {
+            restore_hidden_windows(&a.name, &[target]);
+            return;
+        }
+        if IsIconic(target).as_bool() {
+            restore_minimized_or_focus(target);
+        } else {
+            crate::jogo::minimizar_para(target);
+            force_foreground(target);
+        }
+    }
+}
+unsafe fn restore_hidden_windows(name: &str, back: &[HWND]) {
+    crate::jogo::minimizar_para(back[0]);
+    for h in back.iter().skip(1).rev() {
+        s().hidden.remove(&(h.0 as isize));
+        let _ = ShowWindowAsync(*h, SW_SHOWNOACTIVATE);
+    }
+    s().hidden.remove(&(back[0].0 as isize));
+    // a da frente sai do ícone do app pelo gênio, como entrou (issue #29)
+    let de = crate::dock::app_icon_target(back[0]);
+    if de.right > de.left && genio::restore(back[0], de) {
+        log!("dock: {} volta pelo gênio ({} janelas)", name, back.len());
+        return;
+    }
+    let _ = ShowWindowAsync(back[0], SW_SHOWNOACTIVATE);
+    force_foreground(back[0]);
+    log!("dock: {} volta ({} janelas)", name, back.len());
+}
+unsafe fn restore_minimized_or_focus(target: HWND) {
+    crate::jogo::minimizar_para(target);
+    if !genio::restore_auto(target) {
+        shell::restaurar(target);
+        force_foreground(target);
     }
 }
 /// a janela da frente que o clique no ícone do Dock está ocultando (vai pelo gênio)

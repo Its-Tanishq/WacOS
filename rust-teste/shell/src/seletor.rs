@@ -64,8 +64,22 @@ fn metricas() -> M {
 }
 struct Entry {
     id: String,
-    name: String,
+    hwnd: Option<HWND>,
+    app_name: String,
+    title: String,
+    label: String,
+    minimized: bool,
+    multi: bool,
     bmp: Option<ID2D1Bitmap>,
+    mac: bool,
+}
+#[derive(Clone)]
+struct CollectedWin {
+    id: String,
+    hwnd: Option<HWND>,
+    app_name: String,
+    raw_title: String,
+    minimized: bool,
     mac: bool,
 }
 struct S {
@@ -117,6 +131,152 @@ pub fn foreground(h: HWND) {
     }
 }
 
+fn find_app_win(hwnd: HWND) -> Option<CollectedWin> {
+    apps::list().iter().find_map(|a| {
+        a.wins.iter().find(|w| w.hwnd == hwnd).map(|w| CollectedWin {
+            id: a.id.clone(),
+            hwnd: Some(w.hwnd),
+            app_name: a.name.clone(),
+            raw_title: w.title.clone(),
+            minimized: w.minimized,
+            mac: a.mac,
+        })
+    })
+}
+
+fn is_frontmost_window(first_hwnd: Option<HWND>, fg: HWND, fg_root: HWND) -> bool {
+    first_hwnd.is_some_and(|h| !fg.0.is_null() && (h == fg || (!fg_root.0.is_null() && h == fg_root)))
+}
+
+fn strip_trailing_app_name<'a>(title: &'a str, suffix: &str) -> Option<&'a str> {
+    if suffix.is_empty() {
+        return None;
+    }
+    let suffix_low = suffix.to_lowercase();
+    for sep in [" - ", " — ", " – ", " | "] {
+        let Some(pos) = title.rfind(sep) else { continue };
+        let tail = title[pos + sep.len()..].trim();
+        if tail.to_lowercase() == suffix_low {
+            return Some(title[..pos].trim());
+        }
+    }
+    None
+}
+
+/// Removes redundant trailing `" - <AppName>"` suffixes so multi-window pills show the page/document title.
+fn clean_window_title(app_name: &str, raw_title: &str) -> String {
+    let app = app_name.trim();
+    let title = raw_title.trim();
+    if title.is_empty() || (!app.is_empty() && title.to_lowercase() == app.to_lowercase()) {
+        return String::new();
+    }
+    let mut candidates: Vec<&str> = Vec::new();
+    if !app.is_empty() {
+        candidates.push(app);
+        if let Some(short) = app.strip_suffix(" Browser").map(str::trim).filter(|s| !s.is_empty()) {
+            candidates.push(short);
+        }
+        if let Some(short) = app.strip_prefix("Google ").map(str::trim).filter(|s| !s.is_empty()) {
+            candidates.push(short);
+        }
+        if let Some(short) = app.strip_prefix("Microsoft ").map(str::trim).filter(|s| !s.is_empty()) {
+            candidates.push(short);
+        }
+    }
+    for cand in candidates {
+        if let Some(stripped) = strip_trailing_app_name(title, cand) {
+            if !stripped.is_empty() && stripped.to_lowercase() != app.to_lowercase() {
+                return stripped.to_string();
+            }
+            return String::new();
+        }
+    }
+    title.to_string()
+}
+
+fn differentiate_entries(items: Vec<CollectedWin>) -> Vec<Entry> {
+    let mut app_counts: HashMap<String, usize> = HashMap::new();
+    for item in &items {
+        *app_counts.entry(item.id.clone()).or_default() += 1;
+    }
+
+    let cleaned: Vec<String> = items
+        .iter()
+        .map(|item| {
+            if app_counts.get(&item.id).copied().unwrap_or(0) > 1 {
+                clean_window_title(&item.app_name, &item.raw_title)
+            } else {
+                String::new()
+            }
+        })
+        .collect();
+
+    let mut title_freq: HashMap<(String, String), usize> = HashMap::new();
+    for (item, title) in items.iter().zip(&cleaned) {
+        if app_counts.get(&item.id).copied().unwrap_or(0) > 1 && !title.is_empty() {
+            *title_freq.entry((item.id.clone(), title.to_lowercase())).or_default() += 1;
+        }
+    }
+
+    let mut app_occ: HashMap<String, usize> = HashMap::new();
+    let mut dup_occ: HashMap<(String, String), usize> = HashMap::new();
+
+    items
+        .into_iter()
+        .zip(cleaned)
+        .map(|(item, base_title)| {
+            let multi = app_counts.get(&item.id).copied().unwrap_or(0) > 1;
+            if !multi {
+                return Entry {
+                    id: item.id,
+                    hwnd: item.hwnd,
+                    label: item.app_name.clone(),
+                    app_name: item.app_name,
+                    title: String::new(),
+                    minimized: item.minimized,
+                    multi: false,
+                    bmp: None,
+                    mac: item.mac,
+                };
+            }
+            let occ = app_occ.entry(item.id.clone()).or_default();
+            *occ += 1;
+            let occ = *occ;
+
+            let (title, label) = if base_title.is_empty() {
+                let tag = format!("#{occ}");
+                let lbl = format!("{} · {tag}", item.app_name);
+                (tag, lbl)
+            } else {
+                let key = (item.id.clone(), base_title.to_lowercase());
+                let is_dup = title_freq.get(&key).copied().unwrap_or(0) > 1;
+                if is_dup {
+                    let n = dup_occ.entry(key).or_default();
+                    *n += 1;
+                    let pill = format!("{} · {base_title}", *n);
+                    let lbl = format!("{} — {pill}", item.app_name);
+                    (pill, lbl)
+                } else {
+                    let lbl = format!("{} — {base_title}", item.app_name);
+                    (base_title, lbl)
+                }
+            };
+
+            Entry {
+                id: item.id,
+                hwnd: item.hwnd,
+                app_name: item.app_name,
+                title,
+                label,
+                minimized: item.minimized,
+                multi: true,
+                bmp: None,
+                mac: item.mac,
+            }
+        })
+        .collect()
+}
+
 /// List recently focused windows first, then windows without focus history and minimized apps.
 fn collect() {
     if apps::refresh() {
@@ -127,18 +287,20 @@ fn collect() {
     let st = s();
     st.list.clear();
     st.recent_windows.retain(|j| window_pid(j.hwnd) == j.pid);
-    let mut order: Vec<String> = Vec::new();
-    let mut add = |id: &str| {
-        if !order.iter().any(|x| x == id) {
-            order.push(id.to_string());
+    let mut order: Vec<CollectedWin> = Vec::new();
+    let add_win = |order: &mut Vec<CollectedWin>, win: CollectedWin| {
+        let already = match win.hwnd {
+            Some(h) => order.iter().any(|x| x.hwnd == Some(h)),
+            None => order.iter().any(|x| x.id == win.id && x.hwnd.is_none()),
+        };
+        if !already {
+            order.push(win);
         }
     };
     // Minimizing a fullscreen game changes its Z order.
     for window in &st.recent_windows {
-        if let Some(a) = apps::of_window(window.hwnd) {
-            if a.wins.iter().any(|w| w.hwnd == window.hwnd) {
-                add(&a.id);
-            }
+        if let Some(win) = find_app_win(window.hwnd) {
+            add_win(&mut order, win);
         }
     }
     unsafe {
@@ -148,35 +310,60 @@ fn collect() {
             let mut pid = 0;
             GetWindowThreadProcessId(h, Some(&mut pid));
             if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && pid != me {
-                if let Some(a) = apps::of_window(h) {
-                    if !a.wins.is_empty() {
-                        add(&a.id);
-                    }
+                if let Some(win) = find_app_win(h) {
+                    add_win(&mut order, win);
                 }
             }
             h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
         }
     }
     for a in apps::list().iter().filter(|a| !a.wins.is_empty()) {
-        add(&a.id); // minimizados
+        for w in &a.wins {
+            add_win(
+                &mut order,
+                CollectedWin {
+                    id: a.id.clone(),
+                    hwnd: Some(w.hwnd),
+                    app_name: a.name.clone(),
+                    raw_title: w.title.clone(),
+                    minimized: w.minimized,
+                    mac: a.mac,
+                },
+            );
+        }
     }
     // seletor_finder=1: o Finder está sempre na lista, como no Mac; padrão (0): só com janela aberta (issue #4)
     if shell::setting("seletor_finder", "0") == "1" {
-        for a in apps::list().iter().filter(|a| a.finder) {
-            add(&a.id);
+        for a in apps::list().iter().filter(|a| a.finder && a.wins.is_empty()) {
+            add_win(
+                &mut order,
+                CollectedWin {
+                    id: a.id.clone(),
+                    hwnd: None,
+                    app_name: a.name.clone(),
+                    raw_title: String::new(),
+                    minimized: false,
+                    mac: a.mac,
+                },
+            );
         }
     }
-    // fechou a janela da frente: ninguém está "na frente" e o 1º da lista já é o app anterior (issue #4)
-    st.frente_na_lista = !order.is_empty() && apps::of_window(fg).is_some_and(|a| a.id == order[0]);
+    // fechou a janela da frente: ninguém está "na frente" e a 1ª da lista já é a janela anterior (issue #4)
+    let fg_root = if fg.0.is_null() { HWND::default() } else { unsafe { GetAncestor(fg, GA_ROOTOWNER) } };
+    st.frente_na_lista = is_frontmost_window(order.first().and_then(|w| w.hwnd), fg, fg_root);
     fill(order);
 }
-fn fill(order: Vec<String>) {
-    let st = s();
-    for id in order {
-        let Some(a) = apps::find_by_id(&id) else { continue };
-        apps::ensure_icon(a, 128);
-        st.list.push(Entry { id: a.id.clone(), name: a.name.clone(), bmp: None, mac: a.mac });
+fn fill(order: Vec<CollectedWin>) {
+    let mut ensured: Vec<String> = Vec::new();
+    for item in &order {
+        if !ensured.iter().any(|id| id == &item.id) {
+            if let Some(a) = apps::find_by_id(&item.id) {
+                apps::ensure_icon(a, 128);
+            }
+            ensured.push(item.id.clone());
+        }
     }
+    s().list = differentiate_entries(order);
 }
 fn bmp_of(rt: &ID2D1RenderTarget, i: usize) -> Option<ID2D1Bitmap> {
     let st = s();
@@ -194,15 +381,81 @@ fn bmp_of(rt: &ID2D1RenderTarget, i: usize) -> Option<ID2D1Bitmap> {
     st.cache.insert(id, b.clone());
     b
 }
-unsafe fn draw_icon(dc: &ID2D1DeviceContext, i: usize, tile: RectF, div: f32) {
+unsafe fn draw_icon(dc: &ID2D1DeviceContext, i: usize, tile: RectF, div: f32, scale: f32, alpha: f32) {
     let rt: ID2D1RenderTarget = dc.cast().unwrap();
     let Some(b) = bmp_of(&rt, i) else { return };
     let m = s().m;
-    let k_ = if s().list[i].mac { m.icon / div } else { m.icon };
+    let base = if s().list[i].mac { m.icon / div } else { m.icon };
+    let k_ = base * scale;
     let (cx, cy) = ((tile.left + tile.right) / 2.0, (tile.top + tile.bottom) / 2.0);
     let sz = b.GetSize();
     let k = (k_ / sz.width).min(k_ / sz.height);
-    dc.DrawBitmap(&b, Some(&rf(cx - sz.width * k / 2.0, cy - sz.height * k / 2.0, cx + sz.width * k / 2.0, cy + sz.height * k / 2.0)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+    dc.DrawBitmap(&b, Some(&rf(cx - sz.width * k / 2.0, cy - sz.height * k / 2.0, cx + sz.width * k / 2.0, cy + sz.height * k / 2.0)), alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+}
+fn format_with_ellipsis(face: Option<&str>, size: f32, wt: DWRITE_FONT_WEIGHT) -> IDWriteTextFormat {
+    let tf = match face {
+        Some(f) => ui::format_face(f, size, wt),
+        None => ui::format(size, wt, false, DWRITE_TEXT_ALIGNMENT_CENTER),
+    };
+    unsafe {
+        let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
+        if let Ok(sign) = ui::dw().CreateEllipsisTrimmingSign(&tf) {
+            let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+            let _ = tf.SetTrimming(&trimming, &sign);
+        }
+    }
+    tf
+}
+unsafe fn draw_title_pill(dc: &ID2D1DeviceContext, tile: RectF, title: &str, leopard: bool, tahoe: bool, dark: bool, selected: bool, br: &ID2D1SolidColorBrush, tf: &IDWriteTextFormat) {
+    let pill_h = if leopard { 20.0 } else { 19.0 };
+    let pill = rf(tile.left + 4.0, tile.bottom - 3.0 - pill_h, tile.right - 4.0, tile.bottom - 3.0);
+    let r = if tahoe { pill_h * 0.5 } else { 6.0 };
+    let (fill, border, text_col) = if leopard {
+        (
+            col(1.0, 1.0, 1.0, if selected { 0.24 } else { 0.14 }),
+            col(1.0, 1.0, 1.0, if selected { 0.34 } else { 0.20 }),
+            col(1.0, 1.0, 1.0, 0.96),
+        )
+    } else if tahoe {
+        if dark {
+            (col(0.0, 0.0, 0.0, if selected { 0.48 } else { 0.36 }), col(1.0, 1.0, 1.0, if selected { 0.22 } else { 0.14 }), col(1.0, 1.0, 1.0, 0.93))
+        } else {
+            (col(1.0, 1.0, 1.0, if selected { 0.72 } else { 0.54 }), col(0.0, 0.0, 0.0, if selected { 0.16 } else { 0.11 }), col(0.0, 0.0, 0.0, 0.86))
+        }
+    } else if dark {
+        (col(0.07, 0.07, 0.08, if selected { 0.68 } else { 0.56 }), col(1.0, 1.0, 1.0, if selected { 0.20 } else { 0.14 }), col(1.0, 1.0, 1.0, 0.93))
+    } else {
+        (col(1.0, 1.0, 1.0, if selected { 0.78 } else { 0.66 }), col(0.0, 0.0, 0.0, if selected { 0.16 } else { 0.11 }), col(0.0, 0.0, 0.0, 0.86))
+    };
+    br.SetColor(&fill);
+    dc.FillRoundedRectangle(&comum::rr(pill, r, r), br);
+    br.SetColor(&border);
+    dc.DrawRoundedRectangle(&comum::rr(rf(pill.left + 0.5, pill.top + 0.5, pill.right - 0.5, pill.bottom - 0.5), (r - 0.5).max(0.0), (r - 0.5).max(0.0)), br, 1.0, None);
+    br.SetColor(&text_col);
+    dc.DrawText(&w(title), tf, &rf(pill.left + 5.0, pill.top, pill.right - 5.0, pill.bottom), br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+}
+unsafe fn draw_tile_entry(dc: &ID2D1DeviceContext, i: usize, tile: RectF, div: f32, leopard: bool, tahoe: bool, dark: bool, selected: bool, br: &ID2D1SolidColorBrush, pill_tf: &IDWriteTextFormat) {
+    let e = &s().list[i];
+    let alpha = if e.minimized { 0.58 } else { 1.0 };
+    if e.multi {
+        let pill_h = if leopard { 20.0 } else { 19.0 };
+        let icon_rect = rf(tile.left, tile.top + 1.0, tile.right, tile.bottom - pill_h - 4.0);
+        draw_icon(dc, i, icon_rect, div, 0.78, alpha);
+        draw_title_pill(dc, tile, &e.title, leopard, tahoe, dark, selected, br, pill_tf);
+    } else {
+        draw_icon(dc, i, tile, div, 1.0, alpha);
+    }
+}
+unsafe fn draw_selected_label(dc: &ID2D1DeviceContext, pw: f32, m: M, sel: usize, label: &str, tf: &IDWriteTextFormat, br: &ID2D1SolidColorBrush) {
+    let cx = m.pad_x + sel as f32 * m.pitch + m.tile / 2.0;
+    let pad = 10.0;
+    let max_w = (pw - pad * 2.0).max(20.0);
+    let w_ = (ui::text_width(tf, label) + 4.0).clamp(1.0, max_w);
+    let left = (cx - w_ / 2.0).clamp(pad, (pw - pad - w_).max(pad));
+    let rect = rf(left, m.label_cy - 10.0, (left + w_).min(pw - pad), m.label_cy + 10.0);
+    dc.DrawText(&w(label), tf, &rect, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
 fn begin() -> Option<(ID2D1DeviceContext, f32, f32, i32, i32)> {
     let st = s();
@@ -238,6 +491,7 @@ fn paint_leopard() {
         dc.FillRoundedRectangle(&comum::rr(rf(0.0, 0.0, pw, ph), r, r), &br);
         br.SetColor(&col(1.0, 1.0, 1.0, 0.22));
         dc.DrawRoundedRectangle(&comum::rr(rf(0.5, 0.5, pw - 0.5, ph - 0.5), r - 0.5, r - 0.5), &br, 1.0, None);
+        let pill_tf = format_with_ellipsis(Some("Lucida Sans Unicode"), 10.5, DWRITE_FONT_WEIGHT_BOLD);
         for i in 0..st.list.len() {
             let x = m.pad_x + i as f32 * m.pitch;
             let tile = rf(x, m.pad_top, x + m.tile, m.pad_top + m.tile);
@@ -247,17 +501,12 @@ fn paint_leopard() {
                 br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
                 dc.DrawRoundedRectangle(&comum::rr(rf(tile.left + 0.5, tile.top + 0.5, tile.right - 0.5, tile.bottom - 0.5), 9.5, 9.5), &br, 1.0, None);
             }
-            draw_icon(&dc, i, tile, 0.8);
+            draw_tile_entry(&dc, i, tile, 0.8, true, false, true, i == st.sel, &br, &pill_tf);
         }
         if let Some(e) = st.list.get(st.sel) {
-            thread_local!(static TF: IDWriteTextFormat = {
-                let f = ui::format_face("Lucida Sans Unicode", 13.0, DWRITE_FONT_WEIGHT_BOLD);
-                unsafe { let _ = comum::cjk::alinhar(&f, DWRITE_TEXT_ALIGNMENT_CENTER); }
-                f
-            });
-            let cx = m.pad_x + st.sel as f32 * m.pitch + m.tile / 2.0;
+            let tf = format_with_ellipsis(Some("Lucida Sans Unicode"), 13.0, DWRITE_FONT_WEIGHT_BOLD);
             br.SetColor(&col(1.0, 1.0, 1.0, 0.97));
-            dc.DrawText(&w(&e.name), &TF.with(|t| t.clone()), &rf(cx - 140.0, m.label_cy - 10.0, cx + 140.0, m.label_cy + 10.0), &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            draw_selected_label(&dc, pw, m, st.sel, &e.label, &tf, &br);
         }
     }
     ui::gpu_end(&mut st.s);
@@ -297,6 +546,7 @@ fn paint() {
             br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.14) } else { col(1.0, 1.0, 1.0, 0.35) });
             dc.DrawRoundedRectangle(&comum::rr(rf(0.5, 0.5, pw - 0.5, ph - 0.5), r - 0.5, r - 0.5), &br, 1.0, None);
         }
+        let pill_tf = format_with_ellipsis(None, 10.5, DWRITE_FONT_WEIGHT_MEDIUM);
         for i in 0..st.list.len() {
             let x = m.pad_x + i as f32 * m.pitch;
             let tile = rf(x, m.pad_top, x + m.tile, m.pad_top + m.tile);
@@ -312,15 +562,12 @@ fn paint() {
                 dc.FillRoundedRectangle(&comum::rr(tile, 5.0, 5.0), &br);
             }
             // o desenho visível do ícone tem 78: os do Mac têm margem transparente (corpo = 80,5% da imagem)
-            draw_icon(&dc, i, tile, 0.805);
+            draw_tile_entry(&dc, i, tile, 0.805, false, tahoe, dark, i == st.sel, &br, &pill_tf);
         }
         if let Some(e) = st.list.get(st.sel) {
-            let tf = ui::format(12.0, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-            let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
-            let cx = m.pad_x + st.sel as f32 * m.pitch + m.tile / 2.0;
+            let tf = format_with_ellipsis(None, 12.0, DWRITE_FONT_WEIGHT_NORMAL);
             br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.80) } else { col(0.0, 0.0, 0.0, 0.70) });
-            dc.DrawText(&w(&e.name), &tf, &rf(cx - 120.0, m.label_cy - 10.0, cx + 120.0, m.label_cy + 10.0), &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            draw_selected_label(&dc, pw, m, st.sel, &e.label, &tf, &br);
         }
     }
     ui::gpu_end(&mut st.s);
@@ -388,8 +635,11 @@ fn hide() {
     st.visible = false;
     st.active = false;
 }
+fn selected_entry() -> Option<(String, Option<HWND>)> {
+    s().list.get(s().sel).map(|e| (e.id.clone(), e.hwnd))
+}
 fn selected_id() -> Option<String> {
-    s().list.get(s().sel).map(|e| e.id.clone())
+    selected_entry().map(|(id, _)| id)
 }
 fn hit_icon(l: LPARAM) -> Option<usize> {
     let st = s();
@@ -402,11 +652,14 @@ fn hit_icon(l: LPARAM) -> Option<usize> {
     (i >= 0.0 && (i as usize) < st.list.len()).then_some(i as usize)
 }
 fn commit() {
-    let id = selected_id();
+    let sel = selected_entry();
     hide();
-    let Some(a) = id.and_then(|i| apps::find_by_id(&i)) else { return };
+    let Some((id, hwnd)) = sel else { return };
+    let Some(a) = apps::find_by_id(&id) else { return };
     log!("seletor: {}", a.name);
-    if a.wins.is_empty() {
+    if let Some(h) = hwnd.filter(|h| unsafe { IsWindow(*h).as_bool() }) {
+        apps::activate_window(a, h);
+    } else if a.wins.is_empty() {
         apps::launch(a, ""); // o Finder sem janela: abre uma
     } else {
         apps::activate(a);
@@ -561,9 +814,10 @@ pub fn key(vk: u32) {
         x if x == VK_RIGHT.0 as u32 => step(1),
         x if x == 'Q' as u32 => {
             // encerra o escolhido e continua no seletor (como no Mac)
-            let Some(a) = selected_id().and_then(|i| apps::find_by_id(&i)) else { return };
+            let Some(id) = selected_id() else { return };
+            let Some(a) = apps::find_by_id(&id) else { return };
             apps::quit(a);
-            st.list.remove(st.sel);
+            st.list.retain(|e| e.id != id);
             if st.list.is_empty() {
                 hide();
                 return;
@@ -604,12 +858,107 @@ mod focus_tests {
         record_focus(&mut history, game);
         assert_eq!(history, [game, blitz, discord]);
     }
+
+    #[test]
+    fn clean_window_title_strips_redundant_app_and_browser_suffixes() {
+        assert_eq!(clean_window_title("Brave", "YouTube - Brave"), "YouTube");
+        assert_eq!(clean_window_title("Brave Browser", "GitHub · Rust - Brave"), "GitHub · Rust");
+        assert_eq!(clean_window_title("Google Chrome", "Docs - Google Chrome"), "Docs");
+        assert_eq!(clean_window_title("Google Chrome", "Docs - Chrome"), "Docs");
+        assert_eq!(clean_window_title("Visual Studio Code", "seletor.rs - WacOS-dev - Visual Studio Code"), "seletor.rs - WacOS-dev");
+        assert_eq!(clean_window_title("Brave", "Brave"), "");
+        assert_eq!(clean_window_title("Brave", "   "), "");
+    }
+
+    #[test]
+    fn differentiate_entries_shows_both_brave_windows_with_distinct_titles_and_keeps_single_apps_clean() {
+        let win = |id: &str, hwnd_id: usize, app_name: &str, raw_title: &str, minimized: bool| CollectedWin {
+            id: id.to_string(),
+            hwnd: Some(HWND(hwnd_id as *mut _)),
+            app_name: app_name.to_string(),
+            raw_title: raw_title.to_string(),
+            minimized,
+            mac: false,
+        };
+        let entries = differentiate_entries(vec![
+            win("brave.exe", 1, "Brave", "YouTube - Brave", false),
+            win("discord.exe", 2, "Discord", "Discord", false),
+            win("brave.exe", 3, "Brave", "GitHub - Brave", true),
+        ]);
+
+        assert_eq!(entries.len(), 3);
+
+        assert!(entries[0].multi);
+        assert_eq!(entries[0].title, "YouTube");
+        assert_eq!(entries[0].label, "Brave — YouTube");
+        assert!(!entries[0].minimized);
+
+        assert!(!entries[1].multi);
+        assert_eq!(entries[1].title, "");
+        assert_eq!(entries[1].label, "Discord");
+
+        assert!(entries[2].multi);
+        assert_eq!(entries[2].title, "GitHub");
+        assert_eq!(entries[2].label, "Brave — GitHub");
+        assert!(entries[2].minimized);
+    }
+
+    #[test]
+    fn differentiate_entries_disambiguates_identical_or_empty_titles_within_same_app() {
+        let win = |hwnd_id: usize, raw_title: &str| CollectedWin {
+            id: "brave.exe".to_string(),
+            hwnd: Some(HWND(hwnd_id as *mut _)),
+            app_name: "Brave".to_string(),
+            raw_title: raw_title.to_string(),
+            minimized: false,
+            mac: false,
+        };
+        let entries = differentiate_entries(vec![
+            win(10, "New Tab - Brave"),
+            win(11, "New Tab - Brave"),
+            win(12, "Brave"),
+            win(13, ""),
+        ]);
+
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].title, "1 · New Tab");
+        assert_eq!(entries[0].label, "Brave — 1 · New Tab");
+        assert_eq!(entries[1].title, "2 · New Tab");
+        assert_eq!(entries[1].label, "Brave — 2 · New Tab");
+        assert_eq!(entries[2].title, "#3");
+        assert_eq!(entries[2].label, "Brave · #3");
+        assert_eq!(entries[3].title, "#4");
+        assert_eq!(entries[3].label, "Brave · #4");
+    }
+
+    #[test]
+    fn frontmost_window_check_distinguishes_windows_of_same_app() {
+        let brave_w1 = HWND(101 as *mut _);
+        let brave_w2 = HWND(102 as *mut _);
+        let dialog = HWND(201 as *mut _);
+        assert!(is_frontmost_window(Some(brave_w1), brave_w1, brave_w1));
+        assert!(is_frontmost_window(Some(brave_w1), dialog, brave_w1));
+        assert!(!is_frontmost_window(Some(brave_w2), brave_w1, brave_w1));
+        assert!(!is_frontmost_window(None, brave_w1, brave_w1));
+    }
 }
 /// modo foto: o seletor no meio da tela com os apps fixos do Dock (o 2º escolhido, como num Alt+Tab)
 pub fn foto(tela_w: f32, tela_h: f32) {
     let st = s();
     st.m = metricas();
-    let order: Vec<String> = apps::list().iter().filter(|a| a.pinned || a.finder).take(8).map(|a| a.id.clone()).collect();
+    let order: Vec<CollectedWin> = apps::list()
+        .iter()
+        .filter(|a| a.pinned || a.finder)
+        .take(8)
+        .map(|a| CollectedWin {
+            id: a.id.clone(),
+            hwnd: None,
+            app_name: a.name.clone(),
+            raw_title: String::new(),
+            minimized: false,
+            mac: a.mac,
+        })
+        .collect();
     fill(order);
     st.sel = 1.min(st.list.len().saturating_sub(1));
     st.active = true;
