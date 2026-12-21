@@ -1854,7 +1854,31 @@ fn on_button_up(li: usize, p: POINT, right: bool) {
     if !selectable(it) {
         return;
     }
+    if right && it.alt != 0 {
+        if let Some(f) = ALT_HOOK.with(|h| h.get()) {
+            let alt = it.alt as i32;
+            let hwnd0 = s.levels[0].hwnd;
+            cancel_pending();
+            close_levels_after(li as i32);
+            HOLD_FG.with(|h| h.set(true));
+            HOLD_T0.with(|h| h.set(unsafe { GetTickCount() }));
+            HOLD_MENU_SEEN.with(|h| h.set(false));
+            unsafe {
+                SetTimer(hwnd0, 4, 60, None);
+            }
+            f(alt, p);
+            return;
+        }
+    }
     if has_sub(it) {
+        if it.alt != 0 {
+            if right {
+                it.cmd = it.alt;
+            }
+            s.result = it;
+            s.done = true;
+            return;
+        }
         cancel_pending();
         if l.open_child != i {
             close_levels_after(li as i32);
@@ -2444,6 +2468,7 @@ unsafe extern "system" fn popup_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
             }
             LRESULT(0)
         }
+        WM_TIMER if w_.0 == 4 => LRESULT(0),
         WM_TIMER if w_.0 == T_LIQ => {
             if li >= 0 {
                 draw_level(li as usize);
@@ -2497,8 +2522,50 @@ fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32, field: O
     unsafe {
         let mut msg = MSG::default();
         while !ses().unwrap().done {
-            if GetForegroundWindow() != owner && !demo {
-                break;
+            let fg = GetForegroundWindow();
+            if fg != owner && !demo {
+                if !HOLD_FG.with(|h| h.get()) {
+                    break;
+                }
+                let mut gi = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+                let in_menu = GetGUIThreadInfo(0, &mut gi).is_ok() && gi.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0) != 0;
+                let elapsed = GetTickCount().wrapping_sub(HOLD_T0.with(|h| h.get()));
+                // Ignore the previous app's closing menu right after switching right-click to another item.
+                if in_menu && elapsed > 150 {
+                    HOLD_MENU_SEEN.with(|h| h.set(true));
+                }
+                let seen = HOLD_MENU_SEEN.with(|h| h.get());
+                let esc = GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0;
+                let mut c = POINT::default();
+                let _ = GetCursorPos(&mut c);
+                let inside = ses().unwrap().levels.iter().any(|lv| {
+                    let r = menu_rect(lv);
+                    c.x >= r.left && c.x < r.right && c.y >= r.top && c.y < r.bottom
+                });
+                let clicked_outside = elapsed > 400
+                    && !in_menu
+                    && !inside
+                    && (GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0);
+                // Only close after a native menu closes if the pointer is outside the `<` tray;
+                // if the pointer is inside `<`, the user is switching to another tray icon.
+                if (seen && !in_menu && !inside) || esc || clicked_outside {
+                    break;
+                }
+                if seen && !in_menu && inside {
+                    HOLD_MENU_SEEN.with(|h| h.set(false));
+                }
+            } else if HOLD_FG.with(|h| h.get()) {
+                let seen = HOLD_MENU_SEEN.with(|h| h.get());
+                let elapsed = GetTickCount().wrapping_sub(HOLD_T0.with(|h| h.get()));
+                // Wait briefly for the target app to take foreground; clearing HOLD_FG on the very next
+                // loop iteration (before SetForegroundWindow takes effect) caused the menu to close randomly.
+                if seen || elapsed > 800 {
+                    HOLD_FG.with(|h| h.set(false));
+                    HOLD_MENU_SEEN.with(|h| h.set(false));
+                    if let Some(l0) = ses().unwrap().levels.first() {
+                        let _ = KillTimer(l0.hwnd, 4);
+                    }
+                }
             }
             if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 PostQuitMessage(msg.wParam.0 as i32);
@@ -2561,6 +2628,14 @@ fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32, field: O
         }
     }
     cancel_pending();
+    ALT_HOOK.with(|h| h.set(None));
+    HOLD_FG.with(|h| h.set(false));
+    HOLD_MENU_SEEN.with(|h| h.set(false));
+    if let Some(l0) = ses().and_then(|s| s.levels.first()) {
+        unsafe {
+            let _ = KillTimer(l0.hwnd, 4);
+        }
+    }
     let s = ses().unwrap();
     let res = if s.result.is_null() { None } else { Some(unsafe { (*s.result).clone() }) };
     log(&match &res {
@@ -2586,6 +2661,17 @@ pub fn is_open() -> bool {
 static SEM_PISCAR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn sem_piscar_next() {
     SEM_PISCAR.store(true, Ordering::SeqCst);
+}
+thread_local! {
+    static ALT_HOOK: std::cell::Cell<Option<fn(i32, POINT)>> = const { std::cell::Cell::new(None) };
+    static HOLD_FG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HOLD_T0: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static HOLD_MENU_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Se definido antes de `show_items`, o botão direito num item com `alt_id != 0` chama este retorno
+/// mantendo o menu aberto (como o overflow da bandeja do Windows ao abrir o menu nativo de um ícone).
+pub fn set_alt_hook(f: Option<fn(i32, POINT)>) {
+    ALT_HOOK.with(|h| h.set(f));
 }
 /// o próximo fechar não esmaece: outro menu abre no lugar
 static SEM_FADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -3309,8 +3309,6 @@ fn click(p: Ponto, right: bool) {
             // aparecerem duas vezes na lista (a » mostra primeiro os que não couberam)
             let na_barra: Vec<i32> = bs().hits.iter().filter(|x| x.kind == Kind::Tray).map(|x| x.index).collect();
             let mut da_barra = Vec::new();
-            // as opções do WacOS de cada ícone (abrir, mostrar na barra, ícone, encerrar), num submenu no fim da lista
-            let mut opcoes = Vec::new();
             for (i, t) in icons.iter().enumerate() {
                 if t.hidden || t.icon.0.is_null() || tray::is_privacy(t) {
                     continue;
@@ -3320,28 +3318,27 @@ fn click(p: Ponto, right: bool) {
                     name = tr("(sem nome)");
                 }
                 let i = i as i32;
-                // o app na lista faz o mesmo que o ícone na bandeja do Windows: clique esquerdo = clique esquerdo no ícone
-                // (em geral abre a janela do app); botão direito ou Ctrl+clique = o menu do próprio app. Antes o app abria
-                // um submenu só com as opções do WacOS, e as funções do app ficavam escondidas em "Menu do App"
+                // clique esquerdo = abre o app; botão direito ou Ctrl+clique = menu nativo do ícone no Windows
+                // (mantendo a lista aberta).
+                // NOTE: To re-enable the WacOS options hover submenu (Open, App Menu, Show in Menu Bar,
+                // Stylized Icon, Change/Restore Icon, Quit), uncomment the block below and replace the
+                // `let mut app = ...` line with: `let mut app = it(&name, 1000 + i * 8).sub(opts).alt(1001 + i * 8);`
+                /*
+                let (embutido, estilizado, restaurar) = crate::barraicones::menu_flags(t);
+                let mut opts = vec![it(&tr("Abrir"), 1000 + i * 8), it(&tr("Menu do App"), 1001 + i * 8), sep(), it(&tr("Mostrar na barra de menus"), 1002 + i * 8).checked(is_shown(t)), sep()];
+                if embutido {
+                    opts.push(it(&tr("Usar Ícone Estilizado"), 1003 + i * 8).checked(estilizado));
+                }
+                opts.push(it(&tr("Alterar Ícone…"), 1004 + i * 8));
+                opts.push(it(&tr("Restaurar Ícone Padrão"), 1005 + i * 8).disabled(!restaurar));
+                // issue #447: fechar o app de segundo plano direto daqui (antes só pelo "Menu do App", achando o Sair dele)
+                opts.push(sep());
+                opts.push(it(&tr("Encerrar"), 1006 + i * 8));
+                */
                 let mut app = it(&name, 1000 + i * 8).alt(1001 + i * 8);
                 // o ícone do app na linha; os de uma cor só saem na cor do texto do menu
                 app.img = 32;
                 app.img_px = crate::barraicones::resolve(t, 32, ui::dark() && !liquid::leopard(), true);
-                let mut item = it(&name, 0);
-                item.img = 32;
-                item.img_px = app.img_px.clone();
-                // PR #358: também o ícone estilizado, um ícone próprio e voltar ao padrão
-                let (embutido, estilizado, restaurar) = crate::barraicones::menu_flags(t);
-                item.sub = vec![it(&tr("Abrir"), 1000 + i * 8), it(&tr("Menu do App"), 1001 + i * 8), sep(), it(&tr("Mostrar na barra de menus"), 1002 + i * 8).checked(is_shown(t)), sep()];
-                if embutido {
-                    item.sub.push(it(&tr("Usar Ícone Estilizado"), 1003 + i * 8).checked(estilizado));
-                }
-                item.sub.push(it(&tr("Alterar Ícone…"), 1004 + i * 8));
-                item.sub.push(it(&tr("Restaurar Ícone Padrão"), 1005 + i * 8).disabled(!restaurar));
-                // issue #447: fechar o app de segundo plano direto daqui (antes só pelo "Menu do App", achando o Sair dele)
-                item.sub.push(sep());
-                item.sub.push(it(&tr("Encerrar"), 1006 + i * 8));
-                opcoes.push(item);
                 if na_barra.contains(&i) {
                     da_barra.push(app);
                 } else {
@@ -3356,15 +3353,14 @@ fn click(p: Ponto, right: bool) {
                 barra.sub = da_barra;
                 items.push(barra);
             }
-            if !opcoes.is_empty() {
-                if !items.is_empty() {
-                    items.push(sep());
+            fn tray_alt_click(id: i32, p: POINT) {
+                if id >= 1000 && (id - 1000) % 8 == 1 {
+                    tray::click(((id - 1000) / 8) as usize, WM_RBUTTONUP, p);
                 }
-                let mut o = it(&tr("Opções dos Ícones"), 0);
-                o.sub = opcoes;
-                items.push(o);
             }
+            ctxmenu::set_alt_hook(Some(tray_alt_click));
             let id = show_at(hit, &items);
+            ctxmenu::set_alt_hook(None);
             if id >= 1000 {
                 let (i, op) = (((id - 1000) / 8) as usize, (id - 1000) % 8);
                 if let Some(t) = tray::icons().get(i).cloned() {
