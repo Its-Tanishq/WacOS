@@ -556,8 +556,8 @@ pub fn encaixar(h: HWND, modo: &str) {
         apply(h, if modo == "maximizar" { 2 } else { 1 }, t, sr);
     }
 }
-/// atalhos próprios: leva a janela para a próxima tela (da esquerda para a direita), na mesma posição relativa
-pub fn proxima_tela(h: HWND) {
+/// Move the window to the next (`dir >= 0`) or previous (`dir < 0`) monitor, keeping its relative position.
+pub fn mover_tela(h: HWND, dir: i32) {
     unsafe extern "system" fn junta(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
         (*(l.0 as *mut Vec<HMONITOR>)).push(m);
         TRUE
@@ -582,7 +582,8 @@ pub fn proxima_tela(h: HWND) {
         });
         let atual = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
         let i = mons.iter().position(|m| *m == atual).unwrap_or(0);
-        let (s, d) = (work(atual), work(mons[(i + 1) % mons.len()]));
+        let step = if dir < 0 { mons.len() - 1 } else { 1 };
+        let (s, d) = (work(atual), work(mons[(i + step) % mons.len()]));
         let zoomed = IsZoomed(h).as_bool();
         if zoomed {
             let _ = ShowWindow(h, SW_RESTORE);
@@ -602,6 +603,10 @@ pub fn proxima_tela(h: HWND) {
         }
         st_esquece(h);
     }
+}
+/// atalhos próprios: leva a janela para a próxima tela (da esquerda para a direita), na mesma posição relativa
+pub fn proxima_tela(h: HWND) {
+    mover_tela(h, 1);
 }
 /// a janela saiu do encaixe (foi para outra tela): o próximo arrasto não a devolve ao tamanho de antes
 fn st_esquece(h: HWND) {

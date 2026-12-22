@@ -80,7 +80,7 @@ unsafe impl Send for Agil {}
 
 /// processos dos menus que não são nossos para trocar (páginas do Chromium/Firefox)
 fn de_fora(exe: &str) -> bool {
-    ["chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "firefox.exe", "code.exe", "discord.exe", "slack.exe", "spotify.exe", "teams.exe", "ms-teams.exe", "msedgewebview2.exe"].contains(&exe)
+    ["chrome.exe", "msedge.exe", "brave.exe", "opera.exe", "vivaldi.exe", "firefox.exe", "code.exe", "discord.exe", "slack.exe", "spotify.exe", "teams.exe", "ms-teams.exe", "msedgewebview2.exe", "photos.exe", "microsoft.photos.exe"].contains(&exe)
 }
 #[derive(Clone)]
 struct ItemLido {
@@ -206,6 +206,7 @@ unsafe fn trata(menu: &IUIAutomationElement) {
     }
     let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else { return };
     let r = menu.CurrentBoundingRectangle().unwrap_or_default();
+    let dono_app = GetForegroundWindow();
     // a janela do popup (a que sai da tela): a do próprio menu ou a de cima que tiver HWND
     let mut janela = menu.CurrentNativeWindowHandle().unwrap_or_default();
     if janela.0.is_null() {
@@ -213,23 +214,34 @@ unsafe fn trata(menu: &IUIAutomationElement) {
         janela = WindowFromPoint(p);
         janela = GetAncestor(janela, GA_ROOT);
     }
+    // só mexe se for uma janela popup separada do app (nunca a janela principal!)
+    let mut antes = RECT::default();
+    let mut wpid = 0u32;
+    let popup_separado = !janela.0.is_null()
+        && janela != dono_app
+        && GetWindowThreadProcessId(janela, Some(&mut wpid)) != 0
+        && wpid == pid
+        && (GetWindowLongW(janela, GWL_STYLE) & WS_CAPTION.0 as i32) == 0
+        && GetWindowRect(janela, &mut antes).is_ok()
+        && (antes.right - antes.left) <= (r.right - r.left) + 120
+        && (antes.bottom - antes.top) <= (r.bottom - r.top) + 120;
+    if !popup_separado {
+        return;
+    }
+    // o popup sai da tela ANTES de ler os itens (senão Expand() abre os submenus na frente do usuário)
+    let movido = SetWindowPos(janela, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok();
     LENDO.store(true, Ordering::SeqCst);
     let itens = le_itens(&uia, menu, 0);
     LENDO.store(false, Ordering::SeqCst);
     if itens.iter().filter(|i| !i.sep).count() == 0 {
+        if movido {
+            let _ = SetWindowPos(janela, None, antes.left, antes.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
         return;
     }
     let mut ids = Vec::new();
     let mut prox = 0;
     let ctx = para_ctx(&itens, &mut prox, &mut ids);
-    // o popup sai da tela (o menu do Mac aparece no mesmo lugar)
-    let mut antes = RECT::default();
-    let movido = !janela.0.is_null() && GetWindowRect(janela, &mut antes).is_ok() && GetWindowThreadProcessId(janela, None) != 0 && {
-        let mut wpid = 0u32;
-        GetWindowThreadProcessId(janela, Some(&mut wpid));
-        wpid == pid && SetWindowPos(janela, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok()
-    };
-    let dono_app = GetForegroundWindow();
     let (tx, rx) = mpsc::channel::<i32>();
     let ponto = POINT { x: r.left, y: r.top };
     shell::na_interface(Box::new(move || {

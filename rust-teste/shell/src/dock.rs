@@ -3101,6 +3101,11 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
             b.is_some()
         } {
             mac = true;
+        } else if it.kind == Kind::Trash && !leo && {
+            b = fixo_proprio(rt, "Trash");
+            b.is_some()
+        } {
+            mac = true;
         } else {
             let n = match it.kind {
                 Kind::Launchpad => "Launchpad",
@@ -3533,13 +3538,26 @@ fn context_menu(i: usize) {
         }
         Kind::Trash => {
             ctxmenu::sem_piscar_next();
-            let id = show_menu(i, &[mi(&tr("Abrir"), 1), MItem::sep(), mi(&tr("Esvaziar Lixeira…"), 2).disabled(!d().trash_full)]);
-            if id == 1 {
-                open_finder("shell:RecycleBinFolder");
+            let mut menu = vec![mi(&tr("Abrir"), 1)];
+            if !leo() {
+                let mut opts = mi(&tr("Opções"), 0);
+                opts.sub.push(mi(&tr("Alterar Ícone…"), 3));
+                if !apps::custom_icon("Trash", "").is_empty() {
+                    opts.sub.push(mi(&tr("Restaurar Ícone Original"), 4));
+                }
+                menu.push(opts);
             }
-            if id == 2 {
-                // aberto aqui, dentro do fechamento do menu, o alerta aparecia, sumia e aparecia de novo
-                crate::principal::esvaziar_lixeira_depois();
+            menu.push(MItem::sep());
+            menu.push(mi(&tr("Esvaziar Lixeira…"), 2).disabled(!d().trash_full));
+            match show_menu(i, &menu) {
+                1 => open_finder("shell:RecycleBinFolder"),
+                2 => {
+                    // aberto aqui, dentro do fechamento do menu, o alerta aparecia, sumia e aparecia de novo
+                    crate::principal::esvaziar_lixeira_depois();
+                }
+                3 => apps::choose_icon("Trash", ""),
+                4 => apps::restore_icon("Trash", ""),
+                _ => {}
             }
             return;
         }

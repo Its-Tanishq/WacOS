@@ -1569,80 +1569,93 @@ struct Release {
     size: u64,
 }
 static REL: Mutex<Option<(Release, String)>> = Mutex::new(None); // (release, erro)
+static ROLLBACK_TARGET: Mutex<Option<String>> = Mutex::new(None); // Some(tag) or Some("") for latest older release
 fn rel() -> (Release, String) {
     REL.lock().unwrap().clone().unwrap_or_default()
 }
+fn is_rollback() -> bool {
+    ROLLBACK_TARGET.lock().unwrap().is_some()
+}
+fn rollback_allowed(candidate: &str, installed: &str) -> bool {
+    matches!((comum::versao::build(candidate), comum::versao::build(installed)), (Some(target), Some(now)) if target < now)
+}
 static HTTP_CODE: AtomicU32 = AtomicU32::new(0);
-/// GET por HTTPS; com out_file grava no disco e devolve "ok" só se chegou inteiro
-fn http_get(host: &str, path: &str, accept: &str, out_file: Option<&str>, prog_: &dyn Fn(u64, u64)) -> Vec<u8> {
+fn http_get_once(access: WINHTTP_ACCESS_TYPE, host: &str, path: &str, accept: &str, out_file: Option<&str>, prog_: &dyn Fn(u64, u64)) -> (Vec<u8>, u32, u32) {
     let mut body = Vec::new();
-    HTTP_CODE.store(0, Ordering::SeqCst);
+    let mut code = 0u32;
+    let mut last_err = 0u32;
     unsafe {
-        let s = WinHttpOpen(w!("WacOS-Setup/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        let s = WinHttpOpen(w!("WacOS-Setup/1.0"), access, PCWSTR::null(), PCWSTR::null(), 0);
         if s.is_null() {
-            return body;
+            return (body, 0, GetLastError().0);
         }
         let _ = WinHttpSetTimeouts(s, 10000, 10000, 30000, 60000);
         let hz = wz(host);
         let c = WinHttpConnect(s, pc(&hz), INTERNET_DEFAULT_HTTPS_PORT, 0);
         let pz = wz(path);
         let r = if c.is_null() { std::ptr::null_mut() } else { WinHttpOpenRequest(c, w!("GET"), pc(&pz), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE) };
+        if r.is_null() {
+            last_err = GetLastError().0;
+        }
         let hdr = w(&format!("Accept: {accept}"));
-        if !r.is_null() && WinHttpSendRequest(r, Some(&hdr), None, 0, 0, 0).is_ok() && WinHttpReceiveResponse(r, std::ptr::null_mut()).is_ok() {
-            let mut code = 0u32;
-            let mut sz = 4u32;
-            let _ = WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut code as *mut _ as *mut c_void), &mut sz, std::ptr::null_mut());
-            HTTP_CODE.store(code, Ordering::SeqCst);
-            let mut len = [0u16; 32];
-            let mut ln = 64u32;
-            let total: u64 = if WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, PCWSTR::null(), Some(len.as_mut_ptr() as *mut c_void), &mut ln, std::ptr::null_mut()).is_ok() {
-                from_w(&len[..(ln / 2) as usize]).trim().parse().unwrap_or(0)
-            } else {
-                0
-            };
-            if code == 200 {
-                use std::io::Write;
-                let mut f = match out_file {
-                    Some(o) => match std::fs::File::create(o) {
-                        Ok(f) => Some(f),
-                        Err(_) => {
-                            let _ = WinHttpCloseHandle(r);
-                            let _ = WinHttpCloseHandle(c);
-                            let _ = WinHttpCloseHandle(s);
-                            return body;
-                        }
-                    },
-                    None => None,
+        let req_hdr = if accept.is_empty() { None } else { Some(hdr.as_slice()) };
+        if !r.is_null() {
+            if WinHttpSendRequest(r, req_hdr, None, 0, 0, 0).is_ok() && WinHttpReceiveResponse(r, std::ptr::null_mut()).is_ok() {
+                let mut sz = 4u32;
+                let _ = WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut code as *mut _ as *mut c_void), &mut sz, std::ptr::null_mut());
+                let mut len = [0u16; 32];
+                let mut ln = 64u32;
+                let total: u64 = if WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, PCWSTR::null(), Some(len.as_mut_ptr() as *mut c_void), &mut ln, std::ptr::null_mut()).is_ok() {
+                    from_w(&len[..(ln / 2) as usize]).trim().parse().unwrap_or(0)
+                } else {
+                    0
                 };
-                let mut buf = vec![0u8; 1 << 16];
-                let mut got = 0u64;
-                let mut escreveu = true;
-                loop {
-                    let mut n = 0u32;
-                    if WinHttpReadData(r, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut n).is_err() || n == 0 {
-                        break;
-                    }
-                    match &mut f {
-                        Some(f) => {
-                            if f.write_all(&buf[..n as usize]).is_err() {
-                                escreveu = false;
-                                break;
+                if code == 200 {
+                    use std::io::Write;
+                    let mut f = match out_file {
+                        Some(o) => match std::fs::File::create(o) {
+                            Ok(f) => Some(f),
+                            Err(_) => {
+                                let _ = WinHttpCloseHandle(r);
+                                let _ = WinHttpCloseHandle(c);
+                                let _ = WinHttpCloseHandle(s);
+                                return (body, code, GetLastError().0);
                             }
+                        },
+                        None => None,
+                    };
+                    let mut buf = vec![0u8; 1 << 16];
+                    let mut got = 0u64;
+                    let mut escreveu = true;
+                    loop {
+                        let mut n = 0u32;
+                        if WinHttpReadData(r, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut n).is_err() || n == 0 {
+                            break;
                         }
-                        None => body.extend_from_slice(&buf[..n as usize]),
+                        match &mut f {
+                            Some(f) => {
+                                if f.write_all(&buf[..n as usize]).is_err() {
+                                    escreveu = false;
+                                    break;
+                                }
+                            }
+                            None => body.extend_from_slice(&buf[..n as usize]),
+                        }
+                        got += n as u64;
+                        prog_(got, total);
                     }
-                    got += n as u64;
-                    prog_(got, total);
-                }
-                if let Some(o) = out_file {
-                    drop(f);
-                    // conexão que caiu no meio: só vale inteiro (o tamanho do Content-Length) e gravado
-                    if escreveu && (total == 0 || got == total) {
-                        body = b"ok".to_vec();
-                    } else {
-                        let _ = std::fs::remove_file(o);
+                    if let Some(o) = out_file {
+                        drop(f);
+                        // conexão que caiu no meio: só vale inteiro (o tamanho do Content-Length) e gravado
+                        if escreveu && (total == 0 || got == total) {
+                            body = b"ok".to_vec();
+                        } else {
+                            let _ = std::fs::remove_file(o);
+                        }
                     }
                 }
+            } else {
+                last_err = GetLastError().0;
             }
         }
         if !r.is_null() {
@@ -1653,7 +1666,23 @@ fn http_get(host: &str, path: &str, accept: &str, out_file: Option<&str>, prog_:
         }
         let _ = WinHttpCloseHandle(s);
     }
-    body
+    (body, code, last_err)
+}
+/// GET por HTTPS; com out_file grava no disco e devolve "ok" só se chegou inteiro.
+/// Falls back to a direct connection (NO_PROXY) when automatic proxy fails with no HTTP response.
+fn http_get(host: &str, path: &str, accept: &str, out_file: Option<&str>, prog_: &dyn Fn(u64, u64)) -> Vec<u8> {
+    let (body, code, err) = http_get_once(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, host, path, accept, out_file, prog_);
+    if code != 0 || !body.is_empty() {
+        HTTP_CODE.store(code, Ordering::SeqCst);
+        return body;
+    }
+    anota(&format!("http_get: auto-proxy failed for {host}{path} (winhttp err {err}); retrying direct"));
+    let (body2, code2, err2) = http_get_once(WINHTTP_ACCESS_TYPE_NO_PROXY, host, path, accept, out_file, prog_);
+    if code2 == 0 && body2.is_empty() {
+        anota(&format!("http_get: direct failed for {host}{path} (winhttp err {err2})"));
+    }
+    HTTP_CODE.store(code2, Ordering::SeqCst);
+    body2
 }
 fn json_str(j: &str, key: &str, from: usize) -> Option<(String, usize)> {
     let pk = j[from..].find(&format!("\"{key}\""))? + from;
@@ -1721,6 +1750,100 @@ fn raw_release_pins_package_and_rejects_stale_manifests() {
     assert!(raw_release(&j.replace("WacOS-build", "AuthUX-build"), "").is_none());
 }
 
+fn check_rollback(target: &str) {
+    let installed = version_of(&p().dest);
+    let cur_build = comum::versao::build(&installed);
+    let body = String::from_utf8_lossy(&http_get("api.github.com", "/repos/renzyxreal/WacOS/releases?per_page=15", "application/json", None, &|_, _| {})).to_string();
+    let mut r = Release::default();
+    let mut err = String::new();
+    if body.is_empty() {
+        let api = HTTP_CODE.load(Ordering::SeqCst);
+        err = if api > 0 {
+            cf!(t("O GitHub recusou a consulta (HTTP %lu). Tente de novo em alguns minutos.", "GitHub refused the request (HTTP %lu). Try again in a few minutes."), api as i32)
+        } else {
+            t("Não deu para falar com o GitHub. Confira a internet e tente de novo.", "Couldn't reach GitHub. Check your connection and try again.")
+        };
+        *REL.lock().unwrap() = Some((r, err));
+        return;
+    }
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let mut obj_start = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    let mut best: Option<(u64, Release)> = None;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'{' => {
+                    if depth == 0 {
+                        obj_start = i;
+                    }
+                    depth += 1;
+                }
+                b'}' if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let obj = &body[obj_start..=i];
+                        if let Some((tag, _)) = json_str(obj, "tag_name", 0) {
+                            if let Some(b) = comum::versao::build(&tag) {
+                                let matches_target = if !target.is_empty() {
+                                    tag.eq_ignore_ascii_case(target)
+                                } else {
+                                    cur_build.is_some_and(|now| b < now)
+                                };
+                                if matches_target && best.as_ref().is_none_or(|(bb, _)| b > *bb) {
+                                    let mut cand = Release { tag: tag.clone(), ..Default::default() };
+                                    let d = json_str(obj, "published_at", 0).map(|x| x.0).unwrap_or_default();
+                                    if d.len() >= 10 {
+                                        cand.date = format!("{}/{}/{}", &d[8..10], &d[5..7], &d[0..4]);
+                                    }
+                                    for l in lines(&json_str(obj, "body", 0).map(|x| x.0).unwrap_or_default()) {
+                                        let tt = l.trim().trim_start_matches(['-', '*', ' ']).to_string();
+                                        if !tt.is_empty() && cand.notes.len() < 8 {
+                                            cand.notes.push(tt);
+                                        }
+                                    }
+                                    if let Some((url, sha, size)) = select_release_zip(obj, "https://github.com/renzyxreal/WacOS/releases/download/") {
+                                        cand.url = url;
+                                        cand.sha = sha;
+                                        cand.size = size;
+                                    }
+                                    best = Some((b, cand));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    match best {
+        Some((_, cand)) => {
+            r = cand;
+            if r.url.is_empty() {
+                err = "The selected previous release has no .zip package.".into();
+            }
+        }
+        None => {
+            err = "No previous release was found on GitHub.".into();
+        }
+    }
+    *REL.lock().unwrap() = Some((r, err));
+}
 fn check_github() {
     if !comum::edicao::ATUALIZA_PELO_GITHUB {
         // edição em Rust: as releases do GitHub são do C++; instala só do pacote local (build-rust.ps1)
@@ -1737,8 +1860,14 @@ fn check_github() {
     ];
     let mut j = String::new();
     let mut origem = "";
+    let mut last_http = 0u32;
     for (host, path, orig) in FONTES {
-        let b = String::from_utf8_lossy(&http_get(host, path, "application/json", None, &|_, _| {})).to_string();
+        let accept = if host == "api.github.com" { "application/json" } else { "*/*" };
+        let b = String::from_utf8_lossy(&http_get(host, path, accept, None, &|_, _| {})).to_string();
+        let code = HTTP_CODE.load(Ordering::SeqCst);
+        if code > 0 {
+            last_http = code;
+        }
         if json_str(&b, "tag_name", 0).is_some_and(|x| !x.0.is_empty()) {
             j = b;
             origem = orig;
@@ -1748,8 +1877,7 @@ fn check_github() {
     let mut r = Release::default();
     let mut err = String::new();
     if j.is_empty() {
-        let api = HTTP_CODE.load(Ordering::SeqCst);
-        err = if api > 0 { cf!(t("O GitHub e o GitLab recusaram a consulta (HTTP %lu). Tente de novo em alguns minutos.", "GitHub and GitLab refused the request (HTTP %lu). Try again in a few minutes."), api as i32) } else { t("Não deu para falar com o GitHub nem com o GitLab. Confira a internet e tente de novo.", "Couldn't reach GitHub or GitLab. Check your connection and try again.") };
+        err = if last_http > 0 { cf!(t("O GitHub e o GitLab recusaram a consulta (HTTP %lu). Tente de novo em alguns minutos.", "GitHub and GitLab refused the request (HTTP %lu). Try again in a few minutes."), last_http as i32) } else { t("Não deu para falar com o GitHub nem com o GitLab. Confira a internet e tente de novo.", "Couldn't reach GitHub or GitLab. Check your connection and try again.") };
         *REL.lock().unwrap() = Some((r, err));
         return;
     }
@@ -2141,8 +2269,19 @@ fn apply_update(root: &str) -> bool {
         return false;
     }
     let dest = p().dest.clone();
-    if !comum::versao::newer(&version_of(root), &version_of(&dest)) {
-        fail(&t("O pacote não é mais novo que a instalação atual.", "The package is not newer than the installed build."));
+    let cand_ver = version_of(root);
+    let inst_ver = version_of(&dest);
+    let ver_ok = if is_rollback() {
+        rollback_allowed(&cand_ver, &inst_ver)
+    } else {
+        comum::versao::newer(&cand_ver, &inst_ver)
+    };
+    if !ver_ok {
+        fail(&if is_rollback() {
+            "The downloaded package is not older than the installed build.".into()
+        } else {
+            t("O pacote não é mais novo que a instalação atual.", "The package is not newer than the installed build.")
+        });
         return false;
     }
     let excluded = parse_modo_excluded_exes(&read_text(&format!("{dest}\\modo.txt")));
@@ -2780,7 +2919,8 @@ fn paint() {
             next = t("Instalar", "Install");
         }
         Page::UpdCheck => {
-            heading(&t("Atualização de Software", "Software Update"), &mut yy);
+            let rb = is_rollback();
+            heading(&if rb { "Roll Back WacOS".into() } else { t("Atualização de Software", "Software Update") }, &mut yy);
             if CHECKING.load(Ordering::SeqCst) {
                 for i in 0..12 {
                     let an = a().spin + i as f32 * std::f32::consts::PI / 6.0;
@@ -2789,7 +2929,7 @@ fn paint() {
                     line(cx + an.cos() * 9.0, cy + an.sin() * 9.0, cx + an.cos() * 17.0, cy + an.sin() * 17.0, if dark { hx(0xFFFFFF, al) } else { hx(0, al * 0.6) }, 2.6);
                 }
                 yy += 86.0;
-                text(&t("Procurando atualizações…", "Checking for updates…"), rf(l, yy, r_, yy + 20.0), 13.0, fg2(), REG, false, CENTER, false);
+                text(&if rb { "Looking for previous version on GitHub…".into() } else { t("Procurando atualizações…", "Checking for updates…") }, rf(l, yy, r_, yy + 20.0), 13.0, fg2(), REG, false, CENTER, false);
                 next_on = false;
             } else if !relerr.is_empty() {
                 para(&relerr, 13.5, fg(), &mut yy);
@@ -2797,12 +2937,19 @@ fn paint() {
             } else if comum::versao::build(&relr.tag).is_none() || comum::versao::build(&a().inst_ver).is_none() {
                 para(&t("Não foi possível comparar as versões.", "Could not compare the build numbers."), 13.5, fg(), &mut yy);
                 next = t("Tentar de novo", "Try Again");
-            } else if !comum::versao::newer(&relr.tag, &a().inst_ver) {
+            } else if rb && !rollback_allowed(&relr.tag, &a().inst_ver) {
+                para(&format!("{} is not older than your installed version ({}).", relr.tag, a().inst_ver), 13.5, fg(), &mut yy);
+                next = t("Fechar", "Close");
+            } else if !rb && !comum::versao::newer(&relr.tag, &a().inst_ver) {
                 para(&format!("{}{}).", t("O WacOS está atualizado (", "WacOS is up to date ("), a().inst_ver), 13.5, fg(), &mut yy);
                 next = t("Fechar", "Close");
             } else {
                 let data = if relr.date.is_empty() { String::new() } else { format!(" ({})", relr.date) };
-                para(&format!("{}{}{data}", t("Uma versão nova está disponível: ", "A new version is available: "), relr.tag), 14.0, fg(), &mut yy);
+                if rb {
+                    para(&format!("Previous version available: {}{data}", relr.tag), 14.0, fg(), &mut yy);
+                } else {
+                    para(&format!("{}{}{data}", t("Uma versão nova está disponível: ", "A new version is available: "), relr.tag), 14.0, fg(), &mut yy);
+                }
                 let iv = if a().inst_ver.is_empty() { t("desconhecida", "unknown") } else { a().inst_ver.clone() };
                 let mb = if relr.size > 0 { format!(" · {} MB", relr.size / 1048576) } else { String::new() };
                 para(&format!("{}{iv}{mb}", t("Instalada: ", "Installed: ")), 12.0, fg2(), &mut yy);
@@ -2815,7 +2962,7 @@ fn paint() {
                         break;
                     }
                 }
-                next = t("Atualizar", "Update");
+                next = if rb { "Roll Back".into() } else { t("Atualizar", "Update") };
             }
             show_back = a().installed;
         }
@@ -2949,8 +3096,12 @@ fn start_check() {
     CHECKING.store(true, Ordering::SeqCst);
     a().page = Page::UpdCheck;
     a().flow = Flow::Update;
-    std::thread::spawn(|| {
-        check_github();
+    let rb = ROLLBACK_TARGET.lock().unwrap().clone();
+    std::thread::spawn(move || {
+        match rb {
+            Some(target) => check_rollback(&target),
+            None => check_github(),
+        }
         CHECKING.store(false, Ordering::SeqCst);
     });
     if !a().hwnd.0.is_null() {
@@ -3024,9 +3175,11 @@ fn next() {
         Page::Apps => start_work(|| do_install(false)),
         Page::UpdCheck => {
             let (r, e) = rel();
+            let rb = is_rollback();
+            let allowed = if rb { rollback_allowed(&r.tag, &a().inst_ver) } else { comum::versao::newer(&r.tag, &a().inst_ver) };
             if !e.is_empty() || comum::versao::build(&r.tag).is_none() || comum::versao::build(&a().inst_ver).is_none() {
                 start_check();
-            } else if !comum::versao::newer(&r.tag, &a().inst_ver) {
+            } else if !allowed {
                 unsafe {
                     let _ = PostMessageW(a().hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
@@ -3348,6 +3501,17 @@ fn main() {
     }
     let want_uninst = args.contains("--desinstalar");
     let want_update = args.contains("--atualizar");
+    let rollback_tag = std::env::args().skip(1).find_map(|x| {
+        if x == "--rollback" {
+            Some(String::new())
+        } else {
+            x.strip_prefix("--rollback=").map(|t| t.trim().to_string())
+        }
+    });
+    let want_rollback = rollback_tag.is_some();
+    if let Some(tag) = rollback_tag {
+        *ROLLBACK_TARGET.lock().unwrap() = Some(tag);
+    }
     let teste = args.contains("--foto") || args.contains("--diagnostico");
     // desinstalar rodando de dentro da pasta que vai ser apagada: uma cópia no TEMP faz o trabalho
     if want_uninst && me.to_lowercase().starts_with(&format!("{dest}\\").to_lowercase()) {
@@ -3399,7 +3563,7 @@ fn main() {
         a().flow = Flow::Uninstall;
         a().page = Page::Uninst;
         a().force_uninstall_only = true;
-    } else if want_update {
+    } else if want_update || want_rollback {
         start_check();
     } else if installed {
         a().page = Page::Home;
@@ -3408,7 +3572,7 @@ fn main() {
         fail(&t("Esta pasta não tem os programas do WacOS. Baixe o pacote pronto (WacOS-<data>.zip) na página de downloads, extraia e abra o WacOSSetup.exe de dentro dele.", "This folder doesn't have the WacOS programs. Download the ready-made package (WacOS-<date>.zip) from the downloads page, extract it and open WacOSSetup.exe from inside it."));
     }
     // aberto pela pessoa (instalar ou mexer na instalação): primeiro a escolha do idioma
-    if !want_uninst && !want_update && matches!(a().page, Page::Intro | Page::Home) {
+    if !want_uninst && !want_update && !want_rollback && matches!(a().page, Page::Intro | Page::Home) {
         a().com_idioma = true;
         a().page = Page::Lang;
     }

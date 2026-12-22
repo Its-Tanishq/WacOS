@@ -698,6 +698,8 @@ struct Upd {
     atual: String,
     novo: String,
     data: String,
+    prev: String,
+    prev_data: String,
     erro: String,
     faltam: Vec<String>,
 }
@@ -742,6 +744,66 @@ pub fn run_hidden(cmd: &str, wait_ms: u32) -> u32 {
         code
     }
 }
+/// Finds the newest GitHub release strictly older than `installed` (e.g. build-71 when on build-72).
+fn fetch_prev_github(installed: &str) -> (String, String) {
+    let Some(cur_build) = comum::versao::build(installed) else {
+        return (String::new(), String::new());
+    };
+    let Some(body) = comum::rede::get("api.github.com", "/repos/renzyxreal/WacOS/releases?per_page=15", "WacOS", 4 << 20) else {
+        return (String::new(), String::new());
+    };
+    let j = String::from_utf8_lossy(&body);
+    let bytes = j.as_bytes();
+    let mut best: Option<(u64, String, String)> = None;
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let mut obj_start = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else {
+            match c {
+                b'"' => in_str = true,
+                b'{' => {
+                    if depth == 0 {
+                        obj_start = i;
+                    }
+                    depth += 1;
+                }
+                b'}' if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let obj = &j[obj_start..=i];
+                        let tag = comum::rede::json_field(obj, "tag_name");
+                        if let Some(b) = comum::versao::build(&tag) {
+                            if b < cur_build && best.as_ref().is_none_or(|(bb, _, _)| b > *bb) {
+                                let d = comum::rede::json_field(obj, "published_at");
+                                let date = if d.len() >= 10 {
+                                    format!("{}/{}/{}", &d[8..10], &d[5..7], &d[0..4])
+                                } else {
+                                    String::new()
+                                };
+                                best = Some((b, tag, date));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    best.map(|(_, t, d)| (t, d)).unwrap_or_default()
+}
 fn upd_check() {
     {
         let mut u = UPD.lock().unwrap();
@@ -781,6 +843,11 @@ fn upd_check() {
             if u.novo.is_empty() && u.erro.is_empty() {
                 u.erro = tr("não deu para conferir agora");
             }
+            if !u.atual.is_empty() {
+                let (ptag, pdate) = fetch_prev_github(&u.atual);
+                u.prev = ptag;
+                u.prev_data = pdate;
+            }
             *UPD.lock().unwrap() = Some(u);
             rebuild();
             return;
@@ -812,6 +879,11 @@ fn upd_check() {
         let _ = std::fs::remove_file(&f);
         if u.novo.is_empty() && u.erro.is_empty() {
             u.erro = tr("não deu para conferir agora");
+        }
+        if !u.atual.is_empty() {
+            let (ptag, pdate) = fetch_prev_github(&u.atual);
+            u.prev = ptag;
+            u.prev_data = pdate;
         }
         *UPD.lock().unwrap() = Some(u);
         rebuild();
@@ -881,6 +953,29 @@ pub fn atualizacao() -> Page {
     }, "");
     check.enabled = u.state != 1;
     rows.push(check);
+    if !u.prev.is_empty() {
+        let prev_tag = u.prev.clone();
+        let prev_label = if u.prev_data.is_empty() {
+            format!("Previous version available: {prev_tag}")
+        } else {
+            format!("Previous version available: {prev_tag} ({})", u.prev_data)
+        };
+        let prev_desc = format!("Downloads {prev_tag} from GitHub and rolls back your installation.");
+        rows.push(button(&prev_label, "Roll Back", move || {
+            let msg = format!("Download and install previous version ({prev_tag}) from GitHub? WacOS will close and restart to apply it.");
+            if app2d::message_box(&msg, "Roll Back WacOS", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK {
+                return;
+            }
+            let setup = format!("{}\\WacOSSetup.exe", upd_root());
+            if std::path::Path::new(&setup).exists() {
+                if !shell_open(&setup, Some(&format!("--rollback={prev_tag}"))) {
+                    app2d::message_box("Could not open the WacOS installer.", "WacOS", MB_OK | MB_ICONERROR);
+                }
+                return;
+            }
+            shell_open(&format!("https://github.com/renzyxreal/WacOS/releases/tag/{prev_tag}"), None);
+        }, &prev_desc));
+    }
     p.groups.push(g(rows, "Atualização do WacOS", ""));
     let (a, b) = set_toggle("avisar_atualizacao", "1");
     let (a2, b2) = set_toggle("atualizacao_automatica", "0");

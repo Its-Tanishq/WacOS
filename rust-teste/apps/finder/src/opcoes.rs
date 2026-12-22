@@ -82,6 +82,46 @@ pub fn apply_folder_view() {
     set_view_ex(v, false);
 }
 
+// ---- ordem lembrada por pasta (issue #213): %APPDATA%\Arquivos\ordens-pastas.txt
+// ("caminho em minúsculas<TAB>coluna<TAB>ascendente"), com fallback para ordem/ascendente globais em opcoes.txt.
+fn folder_sorts_file() -> std::path::PathBuf {
+    options_file().with_file_name("ordens-pastas.txt")
+}
+fn folder_sort_saved(p: &str) -> Option<(SortCol, bool)> {
+    let k = folder_key(p);
+    app2d::read_lines(&folder_sorts_file()).iter().find_map(|l| {
+        let mut parts = l.split('\t');
+        let path = parts.next()?;
+        let col = parts.next()?.trim().parse::<i32>().ok()?;
+        let asc = parts.next()?.trim().parse::<i32>().ok()?;
+        (path == k).then(|| (sort_from(col), asc != 0))
+    })
+}
+fn remember_folder_sort(p: &str, col: SortCol, asc: bool) {
+    if p.is_empty() || crate::modo_foto() || s().pick.on || s().tag_view >= 0 {
+        return;
+    }
+    let k = folder_key(p);
+    let mut l: Vec<String> = app2d::read_lines(&folder_sorts_file())
+        .into_iter()
+        .filter(|l| l.split('\t').next().map(|a| a != k).unwrap_or(false))
+        .collect();
+    l.push(format!("{k}\t{}\t{}", sort_num(col), asc as i32));
+    if l.len() > 2000 {
+        l.drain(..l.len() - 2000);
+    }
+    app2d::write_lines(&folder_sorts_file(), &l);
+}
+/// ao entrar numa pasta (pasta::navigate): usa a ordem guardada dela ou o padrão global
+pub fn apply_folder_sort() {
+    if s().pick.on || s().folder.is_empty() || s().tag_view >= 0 {
+        return;
+    }
+    let (col, asc) = folder_sort_saved(&s().folder).unwrap_or((s().default_sort_col, s().default_sort_asc));
+    s().sort_col = col;
+    s().sort_asc = asc;
+}
+
 fn options_file() -> std::path::PathBuf {
     let dir = std::path::PathBuf::from(known_folder(&FOLDERID_RoamingAppData)).join("Arquivos");
     let _ = std::fs::create_dir_all(&dir);
@@ -144,8 +184,8 @@ pub fn save_options() {
     let b = |v: bool| v as i32;
     let mut l = vec![
         format!("visao={}", view_num(s.default_view)),
-        format!("ordem={}", sort_num(s.sort_col)),
-        format!("ascendente={}", b(s.sort_asc)),
+        format!("ordem={}", sort_num(s.default_sort_col)),
+        format!("ascendente={}", b(s.default_sort_asc)),
         format!("grupo={}", group_to(s.group_main)),
         format!("icone={}", s.icon),
         format!("textoIcones={}", s.label_size),
@@ -230,8 +270,14 @@ pub fn load_options() {
                 s.view = view_from((v as i32).clamp(0, 3));
                 s.default_view = s.view
             }
-            "ordem" => s.sort_col = sort_from(v as i32),
-            "ascendente" => s.sort_asc = v != 0.0,
+            "ordem" => {
+                s.sort_col = sort_from(v as i32);
+                s.default_sort_col = s.sort_col;
+            }
+            "ascendente" => {
+                s.sort_asc = v != 0.0;
+                s.default_sort_asc = s.sort_asc;
+            }
             "grupo" => {
                 s.group_by = group_from(v as i32);
                 s.group_main = s.group_by
@@ -320,6 +366,12 @@ pub fn set_icon_size_from_slider(x: f32) {
 }
 /// reordena depois de trocar coluna, sentido ou grupo, mantendo a seleção
 pub fn resort() {
+    if !s().folder.is_empty() && s().tag_view < 0 && !s().pick.on {
+        remember_folder_sort(&s().folder.clone(), s().sort_col, s().sort_asc);
+    } else {
+        s().default_sort_col = s().sort_col;
+        s().default_sort_asc = s().sort_asc;
+    }
     note_group_choice();
     sort_items();
     s().rows_dirty = true;

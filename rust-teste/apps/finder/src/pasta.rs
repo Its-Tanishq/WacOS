@@ -784,6 +784,7 @@ pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
     s().rename_idx = -1;
     s().folder = p;
     apply_folder_group();
+    crate::opcoes::apply_folder_sort();
     s().search.set_text("", false);
     s().search_focus = false;
     s().gen += 1;
@@ -862,6 +863,7 @@ pub fn navigate_sync(path: &str, push: bool, select_name: &str, keep_columns: bo
     s().rename_idx = -1;
     s().folder = p;
     apply_folder_group();
+    crate::opcoes::apply_folder_sort();
     s().search.set_text("", false);
     s().search_focus = false;
     s().gen += 1;
