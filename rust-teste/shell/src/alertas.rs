@@ -1039,8 +1039,12 @@ fn shadow_show(x: i32, y: i32, w_: i32, h: i32, k: f32, radius: f32) {
 pub fn sombra(slot: &mut HWND, abaixo: HWND, x: i32, y: i32, w_: i32, h: i32, k: f32, radius: f32) {
     sombra_com(slot, abaixo, x, y, w_, h, k, radius, 1.0);
 }
-#[allow(clippy::too_many_arguments)]
 pub fn sombra_com(slot: &mut HWND, abaixo: HWND, x: i32, y: i32, w_: i32, h: i32, k: f32, radius: f32, alfa: f32) {
+    sombra_params(slot, abaixo, x, y, w_, h, k, radius, 22.0, 12.0, 70.0, alfa);
+}
+/// sombra com alcance personalizado (em pt: `sigma_pt`, `dy_pt`, margem `m_pt`)
+#[allow(clippy::too_many_arguments)]
+pub fn sombra_params(slot: &mut HWND, abaixo: HWND, x: i32, y: i32, w_: i32, h: i32, k: f32, radius: f32, sigma_pt: f32, dy_pt: f32, m_pt: f32, alfa: f32) {
     unsafe {
         if slot.0.is_null() {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(def_proc), hInstance: shell::inst(), lpszClassName: w!("ShellAlertaSombra"), ..Default::default() });
@@ -1052,12 +1056,12 @@ pub fn sombra_com(slot: &mut HWND, abaixo: HWND, x: i32, y: i32, w_: i32, h: i32
         if slot.0.is_null() {
             return;
         }
-        let (sigma, dy, amount, r) = (22.0 * k, 12.0 * k, if ui::dark() { 0.55 } else { 0.30 }, radius * k);
-        let m = (70.0 * k) as i32;
+        let (sigma, dy, amount, r) = (sigma_pt * k, dy_pt * k, if ui::dark() { 0.55 } else { 0.30 }, radius * k);
+        let m = (m_pt * k) as i32;
         // o mesmo tamanho da última vez: só muda o lugar e a opacidade (o desenho pixel a pixel custava milissegundos
         // antes do 1º quadro)
-        static FEITAS: Global<Vec<(isize, [i32; 5])>> = Global::new(Vec::new());
-        let chave = [w_, h, (k * 1000.0) as i32, (radius * 100.0) as i32, ui::dark() as i32];
+        static FEITAS: Global<Vec<(isize, [i32; 8])>> = Global::new(Vec::new());
+        let chave = [w_, h, (k * 1000.0) as i32, (radius * 100.0) as i32, ui::dark() as i32, (sigma_pt * 10.0) as i32, (dy_pt * 10.0) as i32, (m_pt * 10.0) as i32];
         let feitas = FEITAS.get();
         if feitas.iter().any(|x| x.0 == slot.0 as isize && x.1 == chave) {
             let pos = POINT { x: x - m, y: y - m };

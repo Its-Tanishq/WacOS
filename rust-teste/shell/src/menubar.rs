@@ -2181,7 +2181,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     };
     if shell::setting("logo_barra", "apple") == "windows" {
         // issue #150: logo do Windows no lugar da maçã: quatro quadrados retos
-        let (cx, cy, sq, gp) = (x + 17.0, hh / 2.0, 6.2f32, 1.2f32);
+        let (cx, cy, sq, gp) = (x + logo_w / 2.0, hh / 2.0, 6.2f32, 1.2f32);
         for i in 0..4 {
             let qx = cx - sq - gp / 2.0 + (i % 2) as f32 * (sq + gp);
             let qy = cy - sq - gp / 2.0 + (i / 2) as f32 * (sq + gp);
@@ -2199,10 +2199,10 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         let ok = gradient(rt, &[(0.0, col(0.62, 0.62, 0.63, 1.0)), (0.45, col(0.36, 0.36, 0.37, 1.0)), (1.0, col(0.16, 0.16, 0.17, 1.0))], pt(0.0, hh / 2.0 - 7.5), pt(0.0, hh / 2.0 + 6.5)).map(|lb| simbolo::draw(rt, "apple.logo", maca, &lb.cast().unwrap())).unwrap_or(false);
         if !ok {
             br.SetColor(&col(0.30, 0.30, 0.31, 1.0));
-            draw_logo(rt, &br, x + 17.0, hh / 2.0);
+            draw_logo(rt, &br, x + logo_w / 2.0, hh / 2.0);
         }
     } else if !simbolo::draw(rt, "apple.logo", maca, &br.cast().unwrap()) {
-        draw_logo(rt, &br, x + 17.0, hh / 2.0);
+        draw_logo(rt, &br, x + logo_w / 2.0, hh / 2.0);
     }
     x += logo_w;
     // issue #651: o nome vem da descrição do .exe, que em alguns programas é uma frase inteira ("A free,

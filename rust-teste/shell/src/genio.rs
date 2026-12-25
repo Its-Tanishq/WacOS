@@ -2266,7 +2266,7 @@ pub fn on_min_rect(h: HWND, out: &mut RECT) -> bool {
     if st.ov.0.is_null() || !ligado() || !wanted(h) || revelar::owns(h) || off_screen || paused() {
         return false;
     }
-    if busy(h) {
+    if phase(h) == 1 {
         *out = s().a.slot;
         return true;
     }

@@ -22,6 +22,7 @@ use crate::{alertas, anim, apps, backdrop, liquid, log, shell, ui};
 
 const WM_EM_FRAME: u32 = WM_APP + 130;
 const T_CARET: usize = 1;
+const SOMBRA_MARGEM: f32 = 28.0;
 const T_FORA: usize = 2;
 const W: f32 = 352.0;
 const H: f32 = 404.0;
@@ -397,7 +398,7 @@ pub fn abrir() {
         }
         let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
         let _ = SetWindowPos(st.back, st.wnd, x, y, wpx, hpx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        alertas::sombra(&mut st.shadow, st.back, x, y, wpx, hpx, k, raio());
+        alertas::sombra_params(&mut st.shadow, st.back, x, y, wpx, hpx, k, raio(), 10.0, 5.0, SOMBRA_MARGEM, 0.55);
         st.visivel = true;
         st.fechando_em = 0.0;
         st.open_at = anim::now();
@@ -561,8 +562,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             } else if w_.0 == T_FORA {
                 let _ = KillTimer(h, T_FORA);
                 let fg = GetForegroundWindow();
-                if st.visivel && fg != h && !shell::nossa(fg) && !ctxmenu::is_open() {
-                    fechar(); // clicou em outro lugar, como o popover do Mac
+                if st.visivel && fg != h && fg != st.back && fg != st.shadow && !ctxmenu::is_open() {
+                    fechar(); // clicou em outro lugar (incluindo a mesa), como o popover do Mac
                 }
             }
             LRESULT(0)
@@ -682,7 +683,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 let _ = GetWindowRect(h, &mut r);
                 let _ = SetWindowPos(st.back, h, r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
                 if !st.shadow.0.is_null() {
-                    let m_ = (70.0 * sc()) as i32;
+                    let m_ = (SOMBRA_MARGEM * sc()) as i32;
                     let _ = SetWindowPos(st.shadow, st.back, r.left - m_, r.top - m_, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
                 }
             }
