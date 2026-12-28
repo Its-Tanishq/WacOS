@@ -906,11 +906,157 @@ static G_LP_SLOT2: AtomicIsize = AtomicIsize::new(0);
 /// e a medida das abas passa a valer. Se a linha da tabela apontasse para uma função que o Chrome não usa, a faixa
 /// cobriria a 1ª aba sem recusar (as regressões da build-63)
 pub static G_LP_CHAMADO: AtomicBool = AtomicBool::new(false);
+/// se a 1ª chamada devolver valores fora do esperado (layout de BrowserLayoutParams mudou), desfaz o gancho e nunca mais tenta neste processo
+static G_LP_INVALIDO: AtomicBool = AtomicBool::new(false);
+/// cache por processo: evita repetir a busca automática em `chrome.dll` ao abrir outras janelas
+static G_SCAN_FEITO: AtomicBool = AtomicBool::new(false);
 pub static G_LP_H5: AtomicU32 = AtomicU32::new(0);
 pub static G_LP_H9: AtomicU32 = AtomicU32::new(0);
 pub fn gancho_vivo() -> bool {
-    G_LP_SLOT.load(Ordering::SeqCst) != 0 && G_LP_CHAMADO.load(Ordering::SeqCst)
+    G_LP_SLOT.load(Ordering::SeqCst) != 0 && G_LP_CHAMADO.load(Ordering::SeqCst) && !G_LP_INVALIDO.load(Ordering::SeqCst)
 }
+/// assinatura padrão do `BrowserFrameViewWin::GetBrowserLayoutParams` (Chrome/Brave/Helium x64 desde a 157)
+const SIG_CHROME: [u8; 16] = [0x48, 0x89, 0xd0, 0x0f, 0x57, 0xc0, 0x0f, 0x11, 0x42, 0x20, 0x0f, 0x11, 0x42, 0x10, 0x0f, 0x10];
+#[cfg(target_pointer_width = "64")]
+const SLOT_CHROME: usize = 123;
+#[cfg(target_pointer_width = "64")]
+const MIN_VT_ENTRADAS: usize = 135;
+
+/// Confere se o buffer preenchido por `GetBrowserLayoutParams` parece válido antes de mexer nele.
+/// Layout: `gfx::Rect visual_client_area` (0x00), `leading_exclusion` (0x10), `trailing_exclusion` (0x20).
+fn layout_params_valido(out: *const core::ffi::c_void) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    unsafe {
+        let r = out as *const i32;
+        let (rx, ry, rw, rh) = (*r, *r.add(1), *r.add(2), *r.add(3));
+        if rw < 0 || rh < 0 || rw > 32_768 || rh > 32_768 || rx.abs() > 32_768 || ry.abs() > 32_768 {
+            return false;
+        }
+        let p = out as *const f32;
+        for idx in [4, 5, 8, 9] {
+            let v = *p.add(idx);
+            if !v.is_finite() || v < 0.0 || v > 4_096.0 {
+                return false;
+            }
+        }
+        for idx in [6, 7, 10, 11] {
+            let v = *p.add(idx);
+            if !v.is_finite() || v.abs() > 4_096.0 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Busca estrita nas seções `.text` e `.rdata` (equivalente ao `tools/gancho-chrome/medir.py`):
+/// exige exatamente 1 função alinhada a 16 bytes com `sig` em `.text`, e 1 ou 2 vtables em `.rdata`
+/// (Chrome/Helium = 1, Brave = 2) apontando para ela exatamente em `slot_esperado` com vizinhos válidos em `.text`.
+#[cfg(target_pointer_width = "64")]
+fn achar_gancho_secoes(
+    base_va: usize,
+    text_rva: usize,
+    text: &[u8],
+    rdata_rva: usize,
+    rdata: &[u8],
+    sig: &[u8; 16],
+    slot_esperado: usize,
+) -> Option<(u32, [u32; 2], usize)> {
+    let em_text = |v: usize| -> bool {
+        let Some(rva) = v.checked_sub(base_va) else { return false };
+        rva >= text_rva && rva < text_rva + text.len()
+    };
+    let mut func_rva: Option<u32> = None;
+    let mut off = (16 - (text_rva % 16)) % 16;
+    while off + sig.len() <= text.len() {
+        if &text[off..off + sig.len()] == sig {
+            if func_rva.is_some() {
+                return None; // ambíguo: mais de uma função casa
+            }
+            func_rva = Some((text_rva + off) as u32);
+        }
+        off += 16;
+    }
+    let func = func_rva?;
+    let alvo = (base_va + func as usize).to_le_bytes();
+    let mut vts = [0u32; 2];
+    let mut n_vt = 0usize;
+    let mut j = (8 - (rdata_rva % 8)) % 8;
+    while j + 8 <= rdata.len() {
+        if &rdata[j..j + 8] == &alvo {
+            let mut k = 0usize;
+            while j >= 8 * (k + 1) {
+                let p = usize::from_le_bytes(rdata[j - 8 * (k + 1)..j - 8 * k].try_into().unwrap());
+                if em_text(p) {
+                    k += 1;
+                } else {
+                    break;
+                }
+            }
+            if k != slot_esperado {
+                return None; // slot diferente do verificado (ex.: Chromium 156 caiu no 124)
+            }
+            let mut n = 0usize;
+            while j + 8 * (n + 1) <= rdata.len() {
+                let p = usize::from_le_bytes(rdata[j + 8 * n..j + 8 * (n + 1)].try_into().unwrap());
+                if em_text(p) {
+                    n += 1;
+                } else {
+                    break;
+                }
+            }
+            if k + n < MIN_VT_ENTRADAS || n_vt >= 2 {
+                return None;
+            }
+            vts[n_vt] = (rdata_rva + j - 8 * k) as u32;
+            n_vt += 1;
+        }
+        j += 8;
+    }
+    if n_vt == 0 { None } else { Some((func, vts, n_vt)) }
+}
+
+/// Lê as seções `.text` e `.rdata` do `chrome.dll` já mapeado em memória e aplica a busca estrita uma única vez por processo.
+#[cfg(target_pointer_width = "64")]
+unsafe fn descobrir_gancho_chrome(base: *mut u8) -> Option<(u32, [u32; 2], usize)> {
+    use comum::windows::Win32::System::Diagnostics::Debug::*;
+    use comum::windows::Win32::System::SystemServices::IMAGE_DOS_HEADER;
+    let dos = &*(base as *const IMAGE_DOS_HEADER);
+    if dos.e_magic != 0x5A4D || dos.e_lfanew <= 0 {
+        return None;
+    }
+    let nt = base.add(dos.e_lfanew as usize) as *const IMAGE_NT_HEADERS64;
+    if (*nt).Signature != 0x0000_4550 {
+        return None;
+    }
+    let size = (*nt).OptionalHeader.SizeOfImage as usize;
+    let nsec = (*nt).FileHeader.NumberOfSections as usize;
+    let sec_ptr = (nt as *const u8)
+        .add(std::mem::size_of::<u32>() + std::mem::size_of::<IMAGE_FILE_HEADER>() + (*nt).FileHeader.SizeOfOptionalHeader as usize)
+        as *const IMAGE_SECTION_HEADER;
+    let mut text: Option<(usize, &[u8])> = None;
+    let mut rdata: Option<(usize, &[u8])> = None;
+    for i in 0..nsec {
+        let s = &*sec_ptr.add(i);
+        let name_len = s.Name.iter().position(|&b| b == 0).unwrap_or(s.Name.len());
+        let name = &s.Name[..name_len];
+        let va = s.VirtualAddress as usize;
+        let vs = (s.Misc.VirtualSize as usize).min(size.saturating_sub(va));
+        if va == 0 || vs == 0 || va.saturating_add(vs) > size {
+            continue;
+        }
+        if name == b".text" {
+            text = Some((va, std::slice::from_raw_parts(base.add(va), vs)));
+        } else if name == b".rdata" {
+            rdata = Some((va, std::slice::from_raw_parts(base.add(va), vs)));
+        }
+    }
+    let ((text_rva, text_bytes), (rdata_rva, rdata_bytes)) = (text?, rdata?);
+    achar_gancho_secoes(base as usize, text_rva, text_bytes, rdata_rva, rdata_bytes, &SIG_CHROME, SLOT_CHROME)
+}
+
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 type LayoutParamsFn = unsafe extern "system" fn(*mut core::ffi::c_void, *mut core::ffi::c_void) -> *mut core::ffi::c_void;
 #[cfg(target_arch = "x86")]
@@ -921,7 +1067,17 @@ static G_LP_ORIG: AtomicIsize = AtomicIsize::new(0);
 unsafe fn layout_params_corpo(self_: *mut core::ffi::c_void, out: *mut core::ffi::c_void) -> *mut core::ffi::c_void {
     let orig: LayoutParamsFn = std::mem::transmute(G_LP_ORIG.load(Ordering::SeqCst));
     let r = orig(self_, out);
-    G_LP_CHAMADO.store(true, Ordering::SeqCst);
+    if G_LP_INVALIDO.load(Ordering::Relaxed) {
+        return r;
+    }
+    if !G_LP_CHAMADO.load(Ordering::Relaxed) {
+        if !layout_params_valido(out) {
+            G_LP_INVALIDO.store(true, Ordering::SeqCst);
+            let _ = gancho_abas(false);
+            return r;
+        }
+        G_LP_CHAMADO.store(true, Ordering::SeqCst);
+    }
     let need = lead_w_get();
     if !out.is_null() {
         let p = out as *const f32;
@@ -973,7 +1129,10 @@ pub fn gancho_abas(on: bool) -> bool {
             return false;
         }
         if !slot.is_null() {
-            return *slot == layout_params_hook as *const () as usize;
+            return !G_LP_INVALIDO.load(Ordering::Relaxed) && *slot == layout_params_hook as *const () as usize;
+        }
+        if G_LP_INVALIDO.load(Ordering::Relaxed) {
+            return false;
         }
         use comum::windows::Win32::System::Diagnostics::Debug::*;
         use comum::windows::Win32::System::SystemServices::IMAGE_DOS_HEADER;
@@ -1012,9 +1171,39 @@ pub fn gancho_abas(on: bool) -> bool {
         if G_LP_SLOT.load(Ordering::SeqCst) != 0 {
             return true;
         }
-        // versão fora da tabela: não mexe (build-63, issues #529 #545 #520 #562 #564 #524). A busca automática pela
-        // assinatura (02/12) casava com funções de builds nunca medidas (Brave, Chrome Beta, Helium; no Chromium 156 caiu
-        // no slot 124): só versões conferidas ao vivo entram na tabela; nas outras a faixa recusa como antes
+        // Versão nova fora do `G_GANCHOS`: busca estrita em memória uma única vez por processo (mesmas regras do
+        // `tools/gancho-chrome/medir.py`: 1 função alinhada a 16 bytes, slot exato 123, 1 ou 2 vtables com vizinhos
+        // em `.text`, e validação dos campos na 1ª chamada com remoção automática se algo fugir do esperado).
+        #[cfg(target_pointer_width = "64")]
+        if !G_SCAN_FEITO.swap(true, Ordering::SeqCst) {
+            if let Ok(m) = GetModuleHandleW(pc(&wz("chrome.dll"))) {
+                let base = m.0 as *mut u8;
+                if let Some((func_rva, vts, n_vt)) = descobrir_gancho_chrome(base) {
+                    let func = base.add(func_rva as usize);
+                    for &vt in &vts[..n_vt] {
+                        let slot = (base.add(vt as usize) as *mut usize).add(SLOT_CHROME);
+                        if *slot != func as usize || std::slice::from_raw_parts(func, 16) != SIG_CHROME {
+                            break;
+                        }
+                        let mut old = PAGE_PROTECTION_FLAGS(0);
+                        if VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), PAGE_READWRITE, &mut old).is_err() {
+                            break;
+                        }
+                        G_LP_ORIG.store(func as isize, Ordering::SeqCst);
+                        std::ptr::write_volatile(slot, layout_params_hook as *const () as usize);
+                        let _ = VirtualProtect(slot as *const _, std::mem::size_of::<usize>(), old, &mut old);
+                        if G_LP_SLOT.load(Ordering::SeqCst) == 0 {
+                            G_LP_SLOT.store(slot as isize, Ordering::SeqCst);
+                        } else {
+                            G_LP_SLOT2.store(slot as isize, Ordering::SeqCst);
+                        }
+                    }
+                    if G_LP_SLOT.load(Ordering::SeqCst) != 0 {
+                        return true;
+                    }
+                }
+            }
+        }
     }
     false
 }
@@ -1194,5 +1383,85 @@ mod testes {
         assert_eq!(mede(26, 0x1a1a1e, 18), Some(26)); // sem a borda, só o fundo do conteúdo
         assert_eq!(mede(43, 0x222225, 18), None); // barra alta: fica a medida de sempre
         assert_eq!(mede(26, 0x222225, 40), None); // um desenho atravessa a borda
+    }
+
+    #[test]
+    fn layout_params_sanity_check() {
+        use super::layout_params_valido;
+        let mut ok = [0u32; 12];
+        ok[0] = 0; // x
+        ok[1] = 0; // y
+        ok[2] = 1280; // w
+        ok[3] = 720; // h
+        ok[4] = 80.0f32.to_bits();
+        ok[5] = 36.0f32.to_bits();
+        ok[8] = 138.0f32.to_bits();
+        ok[9] = 36.0f32.to_bits();
+        assert!(layout_params_valido(ok.as_ptr() as *const core::ffi::c_void));
+        assert!(!layout_params_valido(core::ptr::null()));
+
+        let mut bad_nan = ok;
+        bad_nan[5] = f32::NAN.to_bits();
+        assert!(!layout_params_valido(bad_nan.as_ptr() as *const core::ffi::c_void));
+
+        let mut bad_rect = ok;
+        bad_rect[2] = (-10i32) as u32;
+        assert!(!layout_params_valido(bad_rect.as_ptr() as *const core::ffi::c_void));
+
+        let mut bad_w = ok;
+        bad_w[4] = 9999.0f32.to_bits();
+        assert!(!layout_params_valido(bad_w.as_ptr() as *const core::ffi::c_void));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn scanner_estrito_chrome_e_brave() {
+        use super::{achar_gancho_secoes, SIG_CHROME, SLOT_CHROME};
+        let base_va: usize = 0x1_8000_0000;
+        let text_rva: usize = 0x1000;
+        let rdata_rva: usize = 0x10000;
+        let mut text = vec![0xCCu8; 0x2000];
+        let func_off = 0x200usize;
+        let func_va = base_va + text_rva + func_off;
+        text[func_off..func_off + 16].copy_from_slice(&SIG_CHROME);
+
+        let build_vt = |slot: usize, len: usize| -> Vec<u8> {
+            let mut v = vec![0u8; (len + 2) * 8]; // 1 zero guard before and after
+            for k in 0..len {
+                let va = if k == slot { func_va } else { base_va + text_rva + 0x10 + k * 4 };
+                v[(k + 1) * 8..(k + 2) * 8].copy_from_slice(&va.to_le_bytes());
+            }
+            v
+        };
+
+        // 1 vtable at slot 123 (Chrome/Helium): accepted
+        let rdata_chrome = build_vt(SLOT_CHROME, 144);
+        let found = achar_gancho_secoes(base_va, text_rva, &text, rdata_rva, &rdata_chrome, &SIG_CHROME, SLOT_CHROME);
+        assert_eq!(found, Some(((text_rva + func_off) as u32, [(rdata_rva + 8) as u32, 0], 1)));
+
+        // 2 vtables at slot 123 (Brave): accepted
+        let mut rdata_brave = build_vt(SLOT_CHROME, 144);
+        let second_vt_off = rdata_brave.len();
+        rdata_brave.extend_from_slice(&build_vt(SLOT_CHROME, 144));
+        let found_brave = achar_gancho_secoes(base_va, text_rva, &text, rdata_rva, &rdata_brave, &SIG_CHROME, SLOT_CHROME);
+        assert_eq!(found_brave, Some(((text_rva + func_off) as u32, [(rdata_rva + 8) as u32, (rdata_rva + second_vt_off + 8) as u32], 2)));
+
+        // wrong slot (124, like Chromium 156): rejected
+        let rdata_bad_slot = build_vt(SLOT_CHROME + 1, 144);
+        assert_eq!(achar_gancho_secoes(base_va, text_rva, &text, rdata_rva, &rdata_bad_slot, &SIG_CHROME, SLOT_CHROME), None);
+
+        // too-small vtable: rejected
+        let rdata_small = build_vt(SLOT_CHROME, 130);
+        assert_eq!(achar_gancho_secoes(base_va, text_rva, &text, rdata_rva, &rdata_small, &SIG_CHROME, SLOT_CHROME), None);
+
+        // duplicate signature in .text: rejected
+        let mut text_dup = text.clone();
+        text_dup[0x400..0x410].copy_from_slice(&SIG_CHROME);
+        assert_eq!(achar_gancho_secoes(base_va, text_rva, &text_dup, rdata_rva, &rdata_chrome, &SIG_CHROME, SLOT_CHROME), None);
+
+        // 3 vtables: rejected
+        let mut rdata_3 = rdata_brave.clone();
+        rdata_3.extend_from_slice(&build_vt(SLOT_CHROME, 144));
+        assert_eq!(achar_gancho_secoes(base_va, text_rva, &text, rdata_rva, &rdata_3, &SIG_CHROME, SLOT_CHROME), None);
     }
 }
