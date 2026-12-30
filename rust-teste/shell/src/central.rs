@@ -1685,6 +1685,12 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s: &str, r: R
     br.SetColor(&cl);
     dc.DrawText(&w(s), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
+unsafe fn text_trailing(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, s: &str, r: RectF, tf: &IDWriteTextFormat, cl: Cor) {
+    let prev = tf.GetTextAlignment();
+    let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+    text(dc, br, s, r, tf, cl);
+    let _ = tf.SetTextAlignment(prev);
+}
 pub(crate) unsafe fn sym(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, name: &str, fb: u16, r: RectF, cl: Cor) {
     sym_peso(dc, br, name, fb, r, cl, 0.0);
 }
@@ -3621,7 +3627,11 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         // Som: alto-falante de 10 × 14 em 16–26, trilho de 34 até 77 do fim, alto-falante com ondas de 21 × 16 em
         // 50–71 do fim e o AirPlay de 26 com o centro a 27 do fim
         piece(r, 24.0, pieces);
-        text(dc, &br, label, rf(r.left + 16.0, r.top + 10.5, r.right - 16.0, r.top + 26.5), &tf_title, wt());
+        text(dc, &br, label, rf(r.left + 16.0, r.top + 10.5, r.right - if output { 56.0 } else { 16.0 }, r.top + 26.5), &tf_title, wt());
+        if output {
+            let pct = format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round() as i32);
+            text_trailing(dc, &br, &pct, rf(r.right - 56.0, r.top + 10.5, r.right - 16.0, r.top + 26.5), &tf_title, col(1.0, 1.0, 1.0, 0.72));
+        }
         hit(head, rf(r.left, r.top, r.right - if output { 50.0 } else { 0.0 }, r.top + 28.0), -1);
         let cy = r.top + 42.0;
         let tr_ = if output {

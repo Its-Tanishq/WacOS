@@ -904,6 +904,22 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, r: R
     br.SetColor(&c);
     dc.DrawText(&w(t), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
 }
+unsafe fn text_aligned(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, r: RectF, tf: &IDWriteTextFormat, c: Cor, align: DWRITE_TEXT_ALIGNMENT) {
+    let prev = tf.GetTextAlignment();
+    let _ = tf.SetTextAlignment(align);
+    text(dc, br, t, r, tf, c);
+    let _ = tf.SetTextAlignment(prev);
+}
+fn volume_pct(vol: f32, mute: bool) -> i32 {
+    if mute {
+        0
+    } else {
+        (vol * 100.0).round().clamp(0.0, 100.0) as i32
+    }
+}
+fn volume_pct_label(vol: f32, mute: bool) -> String {
+    format!("{}%", volume_pct(vol, mute))
+}
 fn tfs() -> &'static [IDWriteTextFormat; 4] {
     s().tf.get_or_insert_with(|| {
         let mk = |size: f32, wt: DWRITE_FONT_WEIGHT| {
@@ -1148,7 +1164,8 @@ unsafe fn paint_menu_on(dc: &ID2D1DeviceContext, fade: f32) {
     st.hits.clear();
     let tx = 14.0;
     let ty = if seq_lay() { 9.7 } else { 8.0 };
-    text(dc, &br, &tr("Som"), rf(tx, ty, mw_ - 14.0, ty + 24.0), &tf[0], p.text);
+    text(dc, &br, &tr("Som"), rf(tx, ty, mw_ - 56.0, ty + 24.0), &tf[0], p.text);
+    text_aligned(dc, &br, &volume_pct_label(st.vol, st.mute), rf(mw_ - 62.0, ty, mw_ - 14.0, ty + 24.0), &tf[1], p.text2, DWRITE_TEXT_ALIGNMENT_TRAILING);
     let hf = &tf[1];
     // Sequoia: os títulos das seções e as linhas com as cores dos menus do Wi-Fi e do Foco
     let (cor_tit, cor_sep) = if seq_lay() { (col(p.text.r, p.text.g, p.text.b, p.text.a * 0.70), if dark { col(1.0, 1.0, 1.0, 0.19) } else { col(0.0, 0.0, 0.0, 0.125) }) } else { (p.text2, p.sep) };
@@ -1664,6 +1681,7 @@ unsafe fn paint_hud_on(dc: &ID2D1DeviceContext, fade: f32, scale: f32, cx: f32, 
         };
         let left = ww / 2.0 - 54.0;
         sym(dc, &br, sname, rf(left, 46.0, left + gw, 118.0), ink);
+        text_aligned(dc, &br, &volume_pct_label(st.vol, st.mute), rf(19.0, 134.0, ww - 19.0, 160.0), &tfs()[0], ink, DWRITE_TEXT_ALIGNMENT_CENTER);
         // barra de 16 segmentos: trilho escuro, segmentos claros (com 1/64 de passo, o último pela metade)
         let (bx, bw, by, bh, gap) = (19.0, ww - 38.0, 172.0, 9.0, 1.2);
         br.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.55) } else { col(0.05, 0.04, 0.12, 0.72) });
@@ -1683,7 +1701,8 @@ unsafe fn paint_hud_on(dc: &ID2D1DeviceContext, fade: f32, scale: f32, cx: f32, 
         liquid::rim0(&rt, all, r, dark);
         let ink = if dark { col(1.0, 1.0, 1.0, 0.95) } else { col(0.0, 0.0, 0.0, 0.82) };
         let ink2 = if dark { col(1.0, 1.0, 1.0, 0.75) } else { col(0.0, 0.0, 0.0, 0.55) };
-        text(dc, &br, &if st.name.is_empty() { tr("Saída de Som") } else { st.name.clone() }, rf(12.0, 5.0, ww - 12.0, 21.0), &tfs()[3], ink);
+        text(dc, &br, &if st.name.is_empty() { tr("Saída de Som") } else { st.name.clone() }, rf(12.0, 5.0, ww - 48.0, 21.0), &tfs()[3], ink);
+        text_aligned(dc, &br, &volume_pct_label(st.vol, st.mute), rf(ww - 48.0, 5.0, ww - 12.0, 21.0), &tfs()[3], ink2, DWRITE_TEXT_ALIGNMENT_TRAILING);
         let (tl, tr_, ty) = (30.0, ww - 32.0, 30.0);
         sym(dc, &br, if st.mute || v < 0.001 { "speaker.slash.fill" } else { "speaker.fill" }, rf(11.0, ty - 5.0, 24.0, ty + 5.0), ink2);
         sym(dc, &br, "speaker.wave.3.fill", rf(tr_ + 6.0, ty - 5.5, tr_ + 22.0, ty + 5.5), ink2);
@@ -2082,7 +2101,16 @@ fn volume_com_passo(volume: f32, direcao: f32, fino: bool, personalizado: Option
 
 #[cfg(test)]
 mod testes_passo {
-    use super::volume_com_passo;
+    use super::{volume_com_passo, volume_pct_label};
+
+    #[test]
+    fn volume_pct_label_formats_and_clamps() {
+        assert_eq!(volume_pct_label(0.0, false), "0%");
+        assert_eq!(volume_pct_label(0.426, false), "43%");
+        assert_eq!(volume_pct_label(1.0, false), "100%");
+        assert_eq!(volume_pct_label(0.75, true), "0%");
+        assert_eq!(volume_pct_label(1.5, false), "100%");
+    }
 
     #[test]
     fn passo_padrao_arredonda_para_a_grade() {
