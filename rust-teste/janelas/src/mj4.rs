@@ -906,7 +906,7 @@ static G_LP_SLOT2: AtomicIsize = AtomicIsize::new(0);
 /// e a medida das abas passa a valer. Se a linha da tabela apontasse para uma função que o Chrome não usa, a faixa
 /// cobriria a 1ª aba sem recusar (as regressões da build-63)
 pub static G_LP_CHAMADO: AtomicBool = AtomicBool::new(false);
-/// se a 1ª chamada devolver valores fora do esperado (layout de BrowserLayoutParams mudou), desfaz o gancho e nunca mais tenta neste processo
+/// se qualquer chamada devolver valores fora do esperado (layout de BrowserLayoutParams mudou ou slot inválido), desfaz o gancho e nunca escreve no buffer
 static G_LP_INVALIDO: AtomicBool = AtomicBool::new(false);
 /// cache por processo: evita repetir a busca automática em `chrome.dll` ao abrir outras janelas
 static G_SCAN_FEITO: AtomicBool = AtomicBool::new(false);
@@ -1070,12 +1070,12 @@ unsafe fn layout_params_corpo(self_: *mut core::ffi::c_void, out: *mut core::ffi
     if G_LP_INVALIDO.load(Ordering::Relaxed) {
         return r;
     }
+    if !layout_params_valido(out) {
+        G_LP_INVALIDO.store(true, Ordering::SeqCst);
+        let _ = gancho_abas(false);
+        return r;
+    }
     if !G_LP_CHAMADO.load(Ordering::Relaxed) {
-        if !layout_params_valido(out) {
-            G_LP_INVALIDO.store(true, Ordering::SeqCst);
-            let _ = gancho_abas(false);
-            return r;
-        }
         G_LP_CHAMADO.store(true, Ordering::SeqCst);
     }
     let need = lead_w_get();
@@ -1428,7 +1428,7 @@ mod testes {
         let build_vt = |slot: usize, len: usize| -> Vec<u8> {
             let mut v = vec![0u8; (len + 2) * 8]; // 1 zero guard before and after
             for k in 0..len {
-                let va = if k == slot { func_va } else { base_va + text_rva + 0x10 + k * 4 };
+                let va = if k == slot { func_va } else { base_va + text_rva + 0x800 + k * 4 };
                 v[(k + 1) * 8..(k + 2) * 8].copy_from_slice(&va.to_le_bytes());
             }
             v
