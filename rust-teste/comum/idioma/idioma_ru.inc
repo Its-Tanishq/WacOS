@@ -1692,3 +1692,5 @@
 { L"O Windows não deixou bloquear a tela. Este computador continua desbloqueado.", L"Windows не разрешила заблокировать экран. Этот компьютер по-прежнему разблокирован." },
 { L"A tela não foi bloqueada", L"Экран не заблокирован" },
 { L"Não consegui bloquear a tela", L"Не удалось заблокировать экран" },
+{ L"Mostrar porcentagem do volume", L"Показывать процент громкости" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Показывает процент в меню Звук, индикаторе громкости и Пункте управления." },

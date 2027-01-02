@@ -2237,3 +2237,5 @@
 { L"O Windows não deixou bloquear a tela. Este computador continua desbloqueado.", L"Windows ekranın kilitlenmesine izin vermedi. Bu bilgisayarın kilidi hâlâ açık." },
 { L"A tela não foi bloqueada", L"Ekran kilitlenmedi" },
 { L"Não consegui bloquear a tela", L"Ekranı kilitleyemedim" },
+{ L"Mostrar porcentagem do volume", L"Ses yüzdesini göster" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Ses menüsünde, ses göstergesinde ve Denetim Merkezi’nde yüzdeyi gösterir." },

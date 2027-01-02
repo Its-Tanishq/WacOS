@@ -1688,3 +1688,5 @@
 { L"O Windows não deixou bloquear a tela. Este computador continua desbloqueado.", L"Windows no permitió bloquear la pantalla. Este ordenador sigue desbloqueado." },
 { L"A tela não foi bloqueada", L"La pantalla no se bloqueó" },
 { L"Não consegui bloquear a tela", L"No pude bloquear la pantalla" },
+{ L"Mostrar porcentagem do volume", L"Mostrar porcentaje del volumen" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Muestra el porcentaje en el menú de Sonido, en el indicador de volumen y en el Centro de control." },

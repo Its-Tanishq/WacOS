@@ -1593,3 +1593,5 @@
 { L"O Windows não deixou bloquear a tela. Este computador continua desbloqueado.", L"Windows が画面のロックを許可しませんでした。このコンピュータはロックされていません。" },
 { L"A tela não foi bloqueada", L"画面はロックされませんでした" },
 { L"Não consegui bloquear a tela", L"画面をロックできませんでした" },
+{ L"Mostrar porcentagem do volume", L"音量をパーセントで表示" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"サウンドメニュー、音量HUD、コントロールセンターにパーセントを表示します。" },

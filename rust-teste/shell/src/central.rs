@@ -3627,8 +3627,9 @@ unsafe fn paint_tahoe_on(dc: &ID2D1DeviceContext, k: f32, w_: f32, fade: f32, pi
         // Som: alto-falante de 10 × 14 em 16–26, trilho de 34 até 77 do fim, alto-falante com ondas de 21 × 16 em
         // 50–71 do fim e o AirPlay de 26 com o centro a 27 do fim
         piece(r, 24.0, pieces);
-        text(dc, &br, label, rf(r.left + 16.0, r.top + 10.5, r.right - if output { 56.0 } else { 16.0 }, r.top + 26.5), &tf_title, wt());
-        if output {
+        let show_pct = output && comum::ajustes::mostrar_volume_porcentagem(&shell::setting(comum::ajustes::VOLUME_PORCENTAGEM, "0"));
+        text(dc, &br, label, rf(r.left + 16.0, r.top + 10.5, r.right - if show_pct { 56.0 } else { 16.0 }, r.top + 26.5), &tf_title, wt());
+        if show_pct {
             let pct = format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round() as i32);
             text_trailing(dc, &br, &pct, rf(r.right - 56.0, r.top + 10.5, r.right - 16.0, r.top + 26.5), &tf_title, col(1.0, 1.0, 1.0, 0.72));
         }

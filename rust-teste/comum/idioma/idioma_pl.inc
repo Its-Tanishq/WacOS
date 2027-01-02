@@ -1688,3 +1688,5 @@
 { L"O Windows não deixou bloquear a tela. Este computador continua desbloqueado.", L"System Windows nie pozwolił zablokować ekranu. Ten komputer nadal jest odblokowany." },
 { L"A tela não foi bloqueada", L"Ekran nie został zablokowany" },
 { L"Não consegui bloquear a tela", L"Nie udało mi się zablokować ekranu" },
+{ L"Mostrar porcentagem do volume", L"Pokaż procent głośności" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Wyświetla wartość procentową w menu Dźwięk, wskaźniku głośności i Centrum sterowania." },

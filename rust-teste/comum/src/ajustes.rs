@@ -247,6 +247,12 @@ pub fn valor<'a>(m: &'a BTreeMap<String, String>, chave: &str, padrao: &'a str) 
 
 pub const VOLUME_PASSO: &str = "volume_passo";
 pub const VOLUME_PASSO_MAX: u8 = 100;
+pub const VOLUME_PORCENTAGEM: &str = "volume_porcentagem";
+
+/// Exibe a porcentagem do volume no menu de Som, no HUD e na Central de Controle (desligado por padrão).
+pub fn mostrar_volume_porcentagem(valor: &str) -> bool {
+    valor.trim() == "1"
+}
 
 /// Passo em pontos percentuais. Zero ou um valor inválido mantém o padrão.
 pub fn volume_passo(valor: &str) -> Option<u8> {
@@ -264,6 +270,15 @@ mod testes {
         assert_eq!(volume_passo("100"), Some(100));
         for invalido in ["", "0", "101", "-1", "1.5", "NaN"] {
             assert_eq!(volume_passo(invalido), None);
+        }
+    }
+
+    #[test]
+    fn valida_porcentagem_do_volume() {
+        assert!(mostrar_volume_porcentagem("1"));
+        assert!(mostrar_volume_porcentagem(" 1 "));
+        for desligado in ["", "0", "false", "2"] {
+            assert!(!mostrar_volume_porcentagem(desligado), "{desligado}");
         }
     }
 

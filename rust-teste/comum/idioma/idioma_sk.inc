@@ -3480,3 +3480,5 @@
 { L"O Windows não deixou bloquear a tela. Este computador continua desbloqueado.", L"Windows nedovolil zamknúť obrazovku. Tento počítač zostáva odomknutý." },
 { L"A tela não foi bloqueada", L"Obrazovka nebola zamknutá" },
 { L"Não consegui bloquear a tela", L"Nepodarilo sa mi zamknúť obrazovku" },
+{ L"Mostrar porcentagem do volume", L"Zobraziť percento hlasitosti" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"Zobrazí percento v ponuke Zvuk, v ukazovateli hlasitosti a v Ovládacom centre." },

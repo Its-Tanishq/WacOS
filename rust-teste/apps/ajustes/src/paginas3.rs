@@ -2234,6 +2234,14 @@ pub fn som() -> Page {
         "O passo personalizado vale para as teclas de volume e para a rolagem sobre o ícone Som.",
         "A custom step applies to the volume keys and scrolling over the Sound icon.",
     )));
+    p.groups.push(g(vec![
+        flag(
+            "Mostrar porcentagem do volume",
+            ajustes::VOLUME_PORCENTAGEM,
+            "0",
+            "Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.",
+        ),
+    ], "", ""));
     let tabs = custom(44.0, |c, rr| unsafe {
         let (w_, cx) = (160.0, (rr.left + rr.right) / 2.0);
         let seg = rf(cx - w_ / 2.0, rr.top + 10.0, cx + w_ / 2.0, rr.top + 34.0);

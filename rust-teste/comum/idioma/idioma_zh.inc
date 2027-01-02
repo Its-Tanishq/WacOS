@@ -1965,3 +1965,5 @@
 { L"Mission Control|Mission Control", L"调度中心" },
 { L"Launchpad|Launchpad", L"启动台" },
 { L"Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o tempo em que o disco está ocupado, como no Gerenciador de Tarefas. A rede mostra a velocidade de entrada (↓) e de saída (↑). Clique para abrir o Monitor de Atividade.", L"在菜单栏中以百分比显示系统使用情况，每秒更新一次。磁盘显示的是磁盘处于忙碌状态的时间占比，与任务管理器一致。网络显示接收（↓）和发送（↑）速度。点按即可打开“活动监视器”。" },
+{ L"Mostrar porcentagem do volume", L"显示音量百分比" },
+{ L"Exibe a porcentagem no menu de Som, no aviso de volume e na Central de Controle.", L"在声音菜单、音量HUD和控制中心中显示百分比。" },
