@@ -25,7 +25,7 @@ fn gravar(v: &[Item]) {
         return;
     }
     if let Err(e) = subst::gravar(&subst::caminho(), v) {
-        let t = wz(&format!("{}\n{e}", tr("Não foi possível salvar a lista.")));
+        let t = wz(&format!("{}\n{e}", &tr("Não foi possível salvar a lista.")));
         unsafe { MessageBoxW(crate::window(), pc(&t), pc(&wz(&tr("Substituições de Texto"))), MB_ICONWARNING) };
         return;
     }

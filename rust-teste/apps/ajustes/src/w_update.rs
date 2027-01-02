@@ -426,7 +426,7 @@ pub fn adicionar(p: &mut Page, version: &str) {
     p.groups.push(g(topo, "Windows Update", ""));
     let mut pausa_rows = vec![];
     match pausado_ate() {
-        Some(ate) => pausa_rows.push(button(&format!("{} {}", tr("Pausado até"), ate), "Retomar", retoma, "")),
+        Some(ate) => pausa_rows.push(button(&format!("{} {}", &tr("Pausado até"), ate), "Retomar", retoma, "")),
         None => pausa_rows.push(popup("Pausar atualizações", &["Não pausar", "1 semana", "2 semanas", "3 semanas", "4 semanas", "5 semanas"], || 0, |i| {
             if i > 0 {
                 pausa(i);

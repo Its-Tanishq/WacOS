@@ -455,7 +455,7 @@ pub fn wifi() -> Page {
         p.groups.push(other);
     }
     if !cur.is_empty() {
-        p.groups.push(g0(vec![button(&format!("{}{}{}", tr("Desconectar de “"), cur, tr("”")), "Desconectar", || {
+        p.groups.push(g0(vec![button(&format!("{}{}{}", &tr("Desconectar de “"), cur, &tr("”")), "Desconectar", || {
             sys::wifi_disconnect();
             rebuild();
         }, "")]));
