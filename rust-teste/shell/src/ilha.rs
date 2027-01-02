@@ -2565,6 +2565,13 @@ fn clips_path() -> String {
 }
 static GRAVANDO: Mutex<u32> = Mutex::new(0);
 static GERACAO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Limpa o histórico da área de transferência da Ilha quando o usuário apaga o histórico no Win+V (issue #1758).
+pub fn limpar_clips() {
+    let st = s();
+    st.clips.clear();
+    st.clip_top = 0;
+    save_clips();
+}
 fn save_clips() {
     if shell::foto() {
         return;
@@ -9173,6 +9180,7 @@ fn click_hit(h: Hit, p: Ponto) {
             st.clips.clear();
             st.clip_top = 0;
             save_clips();
+            crate::copiados::limpar_historico_externo();
         }
         HitId::Shelf => {
             if let Some(f) = st.shelf.get(h.arg as usize).cloned() {

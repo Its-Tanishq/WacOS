@@ -331,6 +331,13 @@ fn apaga(id: u64) {
     salva();
 }
 fn limpa_tudo() {
+    limpa_tudo_sync(true);
+}
+/// Limpa o histórico do Win+V a partir de fora (ex.: Ilha Dinâmica), sem recursão.
+pub fn limpar_historico_externo() {
+    limpa_tudo_sync(false);
+}
+fn limpa_tudo_sync(avisar_ilha: bool) {
     ITENS.lock().unwrap().clear();
     if let Some(m) = MINIS.lock().unwrap().as_mut() {
         m.clear();
@@ -338,6 +345,9 @@ fn limpa_tudo() {
     *PREVIA.lock().unwrap() = None;
     let _ = std::fs::remove_dir_all(pasta());
     salva();
+    if avisar_ilha {
+        crate::ilha::limpar_clips();
+    }
     log!("copiados: histórico apagado");
 }
 
